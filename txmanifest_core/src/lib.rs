@@ -17,6 +17,7 @@ pub mod instance;
 pub mod manifest;
 pub mod params;
 pub mod programs;
+pub mod rangeproof;
 pub mod schema;
 pub mod state;
 pub mod validate;

@@ -26,6 +26,10 @@ rand = "0.8"
 ureq = "2"
 url = "2"
 base64 = "0.22"
+crc32fast = "1"
+# Same major version the liquid-nostr-bridge relay verifies with, so a
+# txmanifest-written event and a bridge-read one cannot disagree about NIP-01.
+nostr = { version = "0.44", default-features = false, features = ["std"] }
 
 [features]
 default = []

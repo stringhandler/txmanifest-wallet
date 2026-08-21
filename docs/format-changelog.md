@@ -46,6 +46,17 @@ unless it uses a Simplicity program without declaring `simplicity`.
   consensus tells them apart by size. A lock time is ignored when every input is final,
   so each input that gives no `sequence` gets `0xfffffffe`. Without `lock_time`,
   `nLockTime` is zero.
+- **`rangeproof_embed`** on an output: a message carried inside a confidential output's
+  value rangeproof. It is a string, `{ "message": <text> }`, `{ "data": <parts> }` in the
+  dialect of an OP_RETURN `data` field, or `{ "nostr": { kind, content, tags, created_at,
+  sign_with } }` for an event the wallet signs when it builds the transaction. At most
+  3125 bytes. It is valid only on an output that will be confidential: not on a change,
+  OP_RETURN, burn, fee or `script_hash` destination, nor with `"confidential": false`,
+  nor on a chain without confidential amounts. A string written as a reference
+  (`params.X`, `instance.X`) must resolve.
+- **The `nostr` capability.** A manifest with a `rangeproof_embed.nostr` must declare
+  `"requires": ["nostr"]`, inferred and checked as `simplicity` is, so a wallet that
+  doesn't sign nostr events can refuse it up front.
 
 ### Rules
 
