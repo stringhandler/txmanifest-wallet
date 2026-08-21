@@ -63,6 +63,35 @@ pub fn eval_destination_str(dest: &str, ctx: &ExecutionContext) -> Option<String
     resolve_ref(dest, ctx)
 }
 
+/// Resolve a free-text value: a whole-string reference (`params.X`, `instance.X`, an
+/// input attribute) becomes its value; anything else is taken literally.
+///
+/// Deliberately all-or-nothing rather than interpolating `{{…}}` inside prose: an
+/// author writing a rangeproof message or a nostr `content` field is writing text, and
+/// a substitution rule that fires on a substring would mangle the ones that are not
+/// references at all.
+///
+/// A string written as a reference that resolves to nothing is an error. Taken literally
+/// it would publish `params.mesage` as the message.
+pub fn eval_text(text: &str, ctx: &ExecutionContext) -> anyhow::Result<String> {
+    match resolve_ref(text.trim(), ctx) {
+        Some(value) => Ok(value),
+        None if is_reference(text) => {
+            anyhow::bail!("'{}' does not resolve to a value", text.trim())
+        }
+        None => Ok(text.to_string()),
+    }
+}
+
+/// True when a string is written as a whole-string reference, to be resolved when a
+/// transaction is built, rather than as a literal.
+pub fn is_reference(s: &str) -> bool {
+    let s = s.trim();
+    ["params.", "instance.", "compile_params.", "inputs."]
+        .iter()
+        .any(|p| s.starts_with(p))
+}
+
 /// Evaluate an OP_RETURN `data` value into a raw byte payload.
 ///
 /// Two forms are accepted:

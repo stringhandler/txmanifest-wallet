@@ -665,6 +665,7 @@ mod tests {
                 asset: c.policy_asset(),
                 blinding_key: None,
                 blinding: None,
+                rangeproof_embed: None,
             }],
             fee_rate: 1.0,
             policy_asset: c.policy_asset(),

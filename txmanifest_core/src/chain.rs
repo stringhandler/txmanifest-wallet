@@ -260,6 +260,12 @@ pub enum CoreCapability {
     /// A manifest that declares no `utxo_types` with a `script` does not need this, and
     /// can target a stock Bitcoin node.
     Simplicity,
+    /// Signing a nostr event with a wallet key as the transaction is built, for a
+    /// `rangeproof_embed.nostr`.
+    ///
+    /// Unlike `simplicity` this is something the wallet does, not the chain: a wallet with
+    /// no nostr signer relies on it to refuse such a manifest up front.
+    Nostr,
 }
 
 impl CoreCapability {
@@ -267,6 +273,7 @@ impl CoreCapability {
     pub fn as_str(self) -> &'static str {
         match self {
             CoreCapability::Simplicity => "simplicity",
+            CoreCapability::Nostr => "nostr",
         }
     }
 }
@@ -275,8 +282,11 @@ impl Capability {
     /// The Simplicity capability, spelled out for call sites.
     pub const SIMPLICITY: Capability = Capability::Core(CoreCapability::Simplicity);
 
+    /// The nostr-signing capability.
+    pub const NOSTR: Capability = Capability::Core(CoreCapability::Nostr);
+
     /// Every core capability this build defines.
-    pub const CORE: [CoreCapability; 1] = [CoreCapability::Simplicity];
+    pub const CORE: [CoreCapability; 2] = [CoreCapability::Simplicity, CoreCapability::Nostr];
 
     /// Build a namespaced capability, validating both halves.
     pub fn namespaced(
@@ -314,6 +324,9 @@ impl Capability {
                  Bitcoin that is the BINANA 2026-0003 soft fork, which no public network has \
                  activated"
                     .to_string()
+            }
+            Capability::Core(CoreCapability::Nostr) => {
+                "a `rangeproof_embed.nostr` needs a wallet that signs nostr events".to_string()
             }
             Capability::Namespaced { namespace, .. } => format!(
                 "defined by '{namespace}', not by this format; a target provides it only by \
@@ -553,6 +566,8 @@ impl Network {
         if simplicity_live {
             caps.insert(Capability::SIMPLICITY);
         }
+        // This wallet signs nostr events itself, whatever the network.
+        caps.insert(Capability::NOSTR);
         caps
     }
 

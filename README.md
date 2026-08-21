@@ -97,6 +97,7 @@ Terms and design decisions are recorded in [`docs/`](docs).
 | `info` | Show the wallet's keys and a receive address. |
 | `sync` | Fetch the wallet's UTXOs and show the balance. |
 | `get-balance` | Show the last synced balance, offline. |
+| `read-messages` | Read messages embedded in the rangeproofs of the wallet's confidential outputs (Liquid). |
 | `split` | Split one asset into N equal UTXOs (Liquid). |
 | `config` | Show or change configuration. |
 
