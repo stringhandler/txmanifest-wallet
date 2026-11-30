@@ -299,7 +299,112 @@ impl OutpointOverride {
     }
 }
 
+/// What a run's execution dry runs said, one entry per covenant input, in input order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunReport {
+    pub dry_runs: Vec<InputDryRun>,
+}
+
+impl RunReport {
+    /// Record `outcome` for the action's input at `index`, if it is a covenant input.
+    fn record(&mut self, index: usize, input: &crate::manifest::Input, outcome: DryRunOutcome) {
+        if let Some(utxo_type) = input.utxo_type_name() {
+            self.dry_runs.push(InputDryRun {
+                input: index as u32,
+                input_id: input.id.clone(),
+                utxo_type,
+                outcome,
+            });
+        }
+    }
+
+    /// The inputs whose dry run failed: refused by the program, or unable to run.
+    pub fn failures(&self) -> impl Iterator<Item = &InputDryRun> {
+        self.dry_runs
+            .iter()
+            .filter(|d| d.outcome.failure().is_some())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDryRun {
+    /// The input's index in the transaction.
+    pub input: u32,
+    /// Its id in the action.
+    pub input_id: String,
+    pub utxo_type: String,
+    pub outcome: DryRunOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DryRunOutcome {
+    Passed,
+    /// The program ran and refused the spend: the covenant's verdict
+    /// ([`covenant::ProgramRejected`]).
+    Rejected(String),
+    /// The program couldn't be run: resolving the site, compiling or building the
+    /// witnesses failed first. Not a verdict on the transaction.
+    Error(String),
+    /// No dry run was made for this input, for the reason given: the run had no signed
+    /// transaction to execute against, say. Not a verdict, and not a failure.
+    NotRun(String),
+}
+
+impl DryRunOutcome {
+    /// For a failed dry run, how it failed and the detail.
+    fn failure(&self) -> Option<(&'static str, &str)> {
+        match self {
+            DryRunOutcome::Rejected(e) => Some(("rejected", e)),
+            DryRunOutcome::Error(e) => Some(("could not run", e)),
+            DryRunOutcome::Passed | DryRunOutcome::NotRun(_) => None,
+        }
+    }
+}
+
+/// A run's execution dry runs failed. [`run`] attaches it to the error it returns when
+/// something failed after a failed dry run, and [`run_headless`] returns it in place of a
+/// transaction; find it with `err.downcast_ref::<DryRunFailed>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRunFailed {
+    /// Every covenant input's outcome, the failed ones among them.
+    pub report: RunReport,
+}
+
+impl DryRunFailed {
+    /// The first input whose program refused the spend, if one did.
+    pub fn rejected(&self) -> Option<&InputDryRun> {
+        self.report
+            .dry_runs
+            .iter()
+            .find(|d| matches!(d.outcome, DryRunOutcome::Rejected(_)))
+    }
+}
+
+impl std::fmt::Display for DryRunFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("One or more execution dry-runs failed")?;
+        for d in self.report.failures() {
+            let (what, detail) = d
+                .outcome
+                .failure()
+                .expect("failures() yields only failures");
+            write!(
+                f,
+                "; input {} '{}' ({}) {what}: {detail}",
+                d.input, d.input_id, d.utxo_type
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for DryRunFailed {}
+
 /// Run the interactive wallet lifecycle for the given action in a manifest file.
+///
+/// Returns what the execution dry runs said. A failed dry run doesn't stop the run, which
+/// prints it and carries on, but if the run then fails, its error carries a
+/// [`DryRunFailed`].
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     manifest_file: &Path,
@@ -333,6 +438,68 @@ pub fn run(
     // Whether a manifest whose programs are not all pinned may run. Only the CLI's
     // development flag passes `Allow`; see `crate::programs`.
     unpinned: crate::programs::Unpinned,
+) -> Result<RunReport> {
+    let mut report = RunReport::default();
+    let result = run_inner(
+        manifest_file,
+        action_name,
+        target,
+        params_file,
+        instance,
+        instance_in_path,
+        instance_out_path,
+        state_in_path,
+        state_out_path,
+        provided_inputs,
+        wallet_path,
+        data_dir,
+        manual_inputs,
+        export_pset_path,
+        debug_jets,
+        unpinned,
+        &mut report,
+    );
+    match result {
+        Ok(()) => Ok(report),
+        Err(e) if report.failures().next().is_some() => Err(e.context(DryRunFailed { report })),
+        Err(e) => Err(e),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner(
+    manifest_file: &Path,
+    action_name: &str,
+    // The network and config this run targets, bound by `Target::bind`. Nothing below
+    // reads a config of its own.
+    target: &crate::target::Target,
+    params_file: Option<&Path>,
+    instance: Option<&InstanceFile>,
+    // Path the instance was loaded from (INPUT). Never auto-discovered; recorded into the
+    // state file so template actions know which instance they belong to.
+    instance_in_path: Option<&Path>,
+    // Path to write the instance file on deploy (OUTPUT). When omitted, a fresh numbered
+    // file `<stem>.instance.N.json` is used — never overwriting the input.
+    instance_out_path: Option<&Path>,
+    // Path to load existing contract state from (INPUT). Never auto-discovered.
+    state_in_path: Option<&Path>,
+    // Path to write updated contract state to (OUTPUT). When omitted, a fresh numbered file
+    // `<stem>.state.N.json` is used — never overwriting `state_in_path`.
+    state_out_path: Option<&Path>,
+    // Runtime input overrides keyed by manifest input id (INPUT). Highest priority in
+    // resolution, above `instance.provided_inputs` and the state file.
+    provided_inputs: &std::collections::HashMap<String, OutpointOverride>,
+    wallet_path: &Path,
+    data_dir: &Path,
+    manual_inputs: bool,
+    // If set, write signed PSET + finalized tx to this path as JSON instead of broadcasting.
+    export_pset_path: Option<&Path>,
+    // If true, run the jet debugger on every covenant dry-run and print each jet's I/O.
+    debug_jets: bool,
+    // Whether a manifest whose programs are not all pinned may run. Only the CLI's
+    // development flag passes `Allow`; see `crate::programs`.
+    unpinned: crate::programs::Unpinned,
+    report: &mut RunReport,
 ) -> Result<()> {
     // ------------------------------------------------------------------
     // Step 0 — load and parse
@@ -2491,6 +2658,8 @@ pub fn run(
                 covenant_inputs.len()
             );
             let mut all_compiled = true;
+            // Why no input was dry-run, where none was.
+            let mut not_run: Option<&str> = None;
             for inp in &covenant_inputs {
                 let type_name = inp.utxo_type_name().unwrap();
                 let check_ut = manifest.utxo_type(&type_name).ok();
@@ -2550,6 +2719,7 @@ pub fn run(
                     match pset.extract_tx() {
                         Err(e) => {
                             println!("  {} extract_tx failed: {e}", style("[warn]").yellow());
+                            not_run = Some("the transaction could not be extracted from the PSET");
                         }
                         Ok(tx) => {
                             use std::sync::Arc;
@@ -2567,6 +2737,7 @@ pub fn run(
                                     "  {} Some PSET inputs have no witness_utxo — execution dry-run skipped.",
                                     style("[warn]").yellow()
                                 );
+                                not_run = Some("an input has no witness UTXO");
                             } else {
                                 let utxos: Vec<lwk_wollet::elements::TxOut> =
                                     witness_utxos.into_iter().flatten().collect();
@@ -2581,6 +2752,8 @@ pub fn run(
                                     let Some(type_name) = action_inp.utxo_type_name() else {
                                         continue;
                                     };
+                                    let mut record =
+                                        |outcome| report.record(pset_idx, action_inp, outcome);
                                     let dry_ut = match manifest.utxo_type(&type_name) {
                                         Ok(ut) => ut,
                                         Err(e) => {
@@ -2589,6 +2762,9 @@ pub fn run(
                                                 style("[error]").red(),
                                                 action_inp.id
                                             );
+                                            record(DryRunOutcome::Error(format!(
+                                                "utxo_type: {e:#}"
+                                            )));
                                             exec_all_ok = false;
                                             continue;
                                         }
@@ -2608,6 +2784,9 @@ pub fn run(
                                                 style("[error]").red(),
                                                 action_inp.id
                                             );
+                                            record(DryRunOutcome::Error(format!(
+                                                "utxo_type site: {e:#}"
+                                            )));
                                             exec_all_ok = false;
                                             continue;
                                         }
@@ -2617,9 +2796,21 @@ pub fn run(
                                         dry_site.compile_params,
                                         dry_site.type_hints,
                                     );
-                                    let dry_simf_path = programs
+                                    let dry_simf_path = match programs
                                         .for_script(dry_ut.script.as_ref())
-                                        .with_context(|| format!("utxo_type '{type_name}'"))?;
+                                    {
+                                        Ok(program) => program,
+                                        Err(e) => {
+                                            println!(
+                                                "    {} program for '{}': {e}",
+                                                style("[error]").red(),
+                                                action_inp.id
+                                            );
+                                            record(DryRunOutcome::Error(format!("program: {e:#}")));
+                                            exec_all_ok = false;
+                                            continue;
+                                        }
+                                    };
 
                                     use std::io::Write;
                                     print!(
@@ -2667,12 +2858,24 @@ pub fn run(
                                         debug_jets,
                                         &compile_opts,
                                     ) {
-                                        Ok(()) => println!("{}", style("OK").green()),
+                                        Ok(()) => {
+                                            println!("{}", style("OK").green());
+                                            record(DryRunOutcome::Passed);
+                                        }
                                         Err(e) => {
                                             println!("{}", style("FAILED").red());
                                             for (i, cause) in e.chain().enumerate() {
                                                 println!("      {i}: {cause}");
                                             }
+                                            record(
+                                                if e.downcast_ref::<covenant::ProgramRejected>()
+                                                    .is_some()
+                                                {
+                                                    DryRunOutcome::Rejected(format!("{e:#}"))
+                                                } else {
+                                                    DryRunOutcome::Error(format!("{e:#}"))
+                                                },
+                                            );
                                             exec_all_ok = false;
                                         }
                                     }
@@ -2697,12 +2900,24 @@ pub fn run(
                         "  {} Compilation OK. (No signed PSET — execution dry-run skipped.)",
                         style("✓").green()
                     );
+                    not_run = Some("there was no signed transaction");
                 }
             } else {
                 println!(
                     "  {} One or more covenant programs failed to compile — check compile_params.",
                     style("[error]").red()
                 );
+                not_run = Some("a covenant program failed its compile check");
+            }
+            // Every covenant input gets an outcome, so a report with none means the action
+            // has no covenant inputs. A dry run that was skipped, or stopped early, shows as
+            // NotRun.
+            let reason = not_run.unwrap_or("the dry run stopped before this input");
+            let inputs = action.inputs.as_deref().unwrap_or_default();
+            for (index, input) in inputs.iter().enumerate() {
+                if !report.dry_runs.iter().any(|d| d.input == index as u32) {
+                    report.record(index, input, DryRunOutcome::NotRun(reason.to_string()));
+                }
             }
         }
     }
@@ -4451,6 +4666,9 @@ pub struct HeadlessResult {
     pub tx_hex: String,
     /// Signed PSET as base64 (pre-finalization snapshot).
     pub pset_b64: String,
+    /// Every covenant input's dry run, all passed. Empty if the action has no covenant
+    /// inputs.
+    pub dry_runs: Vec<InputDryRun>,
 }
 
 /// Run a manifest action non-interactively.
@@ -4463,6 +4681,10 @@ pub struct HeadlessResult {
 ///
 /// Takes a [`crate::target::Target`] rather than a network name: the config it reaches
 /// the chain through is the caller's to choose, not a global this function reads.
+///
+/// A failed execution dry run is an error carrying a [`DryRunFailed`], never a transaction:
+/// `err.downcast_ref::<DryRunFailed>()` gives each input's outcome, and
+/// [`DryRunFailed::rejected`] tells a covenant's refusal from a run that couldn't happen.
 #[allow(clippy::too_many_arguments)]
 pub fn run_headless(
     manifest_path: &Path,
@@ -4549,17 +4771,34 @@ pub fn run_headless(
     let _ = std::fs::remove_file(&state_path);
     let _ = std::fs::remove_file(&params_path);
 
-    run_result?;
+    let cleanup = || {
+        let _ = std::fs::remove_file(&export_path);
+        let _ = std::fs::remove_file(&tx_path);
+    };
+    let report = run_result.inspect_err(|_| cleanup())?;
+    if report.failures().next().is_some() {
+        cleanup();
+        return Err(anyhow::Error::new(DryRunFailed { report }));
+    }
+    // A caller with no terminal can't be shown that a check was skipped, so it doesn't get
+    // a transaction no program has run against.
+    if let Some(DryRunOutcome::NotRun(reason)) = report.dry_runs.first().map(|d| &d.outcome) {
+        cleanup();
+        anyhow::bail!("the covenant inputs were not dry-run: {reason}");
+    }
 
     let pset_b64 = std::fs::read_to_string(&export_path)
         .with_context(|| format!("Cannot read exported PSET: {}", export_path.display()))?;
     let tx_hex = std::fs::read_to_string(&tx_path)
         .with_context(|| format!("Cannot read exported TX hex: {}", tx_path.display()))?;
 
-    let _ = std::fs::remove_file(&export_path);
-    let _ = std::fs::remove_file(&tx_path);
+    cleanup();
 
-    Ok(HeadlessResult { tx_hex, pset_b64 })
+    Ok(HeadlessResult {
+        tx_hex,
+        pset_b64,
+        dry_runs: report.dry_runs,
+    })
 }
 
 /// Refuse a run whose target cannot provide what the manifest declares in `requires`.
@@ -6673,5 +6912,49 @@ mod tests {
             "asset A and its amount are deliberately not offer terms — the offer is \
              'whatever sits in this UTXO, for AMOUNT_B of ASSET_B'"
         );
+    }
+
+    #[test]
+    fn a_failed_dry_run_says_which_input_refused() {
+        let input = |i: u32, outcome: DryRunOutcome| InputDryRun {
+            input: i,
+            input_id: format!("in{i}"),
+            utxo_type: "pending".into(),
+            outcome,
+        };
+        let report = RunReport {
+            dry_runs: vec![
+                input(0, DryRunOutcome::Passed),
+                input(1, DryRunOutcome::Error("no program".into())),
+                input(
+                    2,
+                    DryRunOutcome::Rejected("Simplicity execution failed: Assertion failed".into()),
+                ),
+                input(
+                    3,
+                    DryRunOutcome::NotRun("there was no signed transaction".into()),
+                ),
+            ],
+        };
+        // Neither a pass nor a skipped dry run is a failure.
+        assert_eq!(report.failures().count(), 2);
+        let failed = DryRunFailed { report };
+        assert_eq!(failed.rejected().map(|d| d.input), Some(2));
+        let text = failed.to_string();
+        assert!(
+            text.contains("input 1 'in1' (pending) could not run: no program"),
+            "{text}"
+        );
+        assert!(
+            text.contains("input 2 'in2' (pending) rejected: Simplicity execution failed"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("input 0") && !text.contains("input 3"),
+            "{text}"
+        );
+        // Found through anyhow, as run and run_headless return it.
+        let err = anyhow::anyhow!("finalize failed").context(failed.clone());
+        assert_eq!(err.downcast_ref::<DryRunFailed>(), Some(&failed));
     }
 }

@@ -448,11 +448,52 @@ impl ExecTracker for JetTracker {
     }
 }
 
+/// The covenant program ran and refused the spend: an assertion failed, or execution
+/// otherwise stopped. It is the program's verdict on the transaction.
+///
+/// Every other error [`dry_run_covenant`] returns happened before the program ran
+/// (compiling, building the witnesses), and says nothing about the transaction. Callers
+/// tell the two apart with `err.downcast_ref::<ProgramRejected>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramRejected {
+    pub stage: RejectedStage,
+    pub detail: String,
+}
+
+/// Where a program refused a spend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectedStage {
+    /// The run SimplicityHL makes while pruning the program to the path taken.
+    Satisfaction,
+    /// The run on the BitMachine.
+    Execution,
+}
+
+impl std::fmt::Display for ProgramRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let stage = match self.stage {
+            RejectedStage::Satisfaction => "Covenant satisfaction",
+            RejectedStage::Execution => "Simplicity execution",
+        };
+        write!(f, "{stage} failed: {}", self.detail)
+    }
+}
+
+impl std::error::Error for ProgramRejected {}
+
+fn rejected(stage: RejectedStage, detail: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::Error::new(ProgramRejected {
+        stage,
+        detail: detail.to_string(),
+    })
+}
+
 /// Execute a Simplicity covenant program against the given transaction environment (dry-run).
 ///
 /// Compiles the program, builds the two-leaf Taproot control block, constructs the
 /// `ElementsEnv`, satisfies the program with the provided witnesses, then runs the BitMachine.
-/// Returns `Ok(())` if execution succeeds, or an error with details on failure.
+/// Returns `Ok(())` if execution succeeds, or an error with details on failure: a
+/// [`ProgramRejected`] if the program ran and refused, anything else if it couldn't run.
 ///
 /// `witnesses` is the raw manifest-file witness map for this input (the `witnesses` field on an
 /// `Input` object).  Only entries with `"type": "simplicityhl"` are used; the type for each
@@ -698,16 +739,21 @@ pub fn dry_run_covenant(
         }
         drop(out);
 
-        result.map_err(|e| anyhow::anyhow!("Simplicity execution failed: {e}"))?;
+        result.map_err(|e| rejected(RejectedStage::Execution, e))?;
     } else {
+        // Witnesses that are missing or of the wrong type fail here, before the program
+        // runs, so what fails below is the program's own verdict.
+        compiled
+            .satisfy(witness_values.clone())
+            .map_err(|e| anyhow::anyhow!("Cannot build witnesses: {e}"))?;
         let satisfied = compiled
             .satisfy_with_env(witness_values, Some(&env))
-            .map_err(|e| anyhow::anyhow!("Covenant satisfaction failed: {e}"))?;
+            .map_err(|e| rejected(RejectedStage::Satisfaction, e))?;
         let redeem = satisfied.redeem();
         let mut mac = BitMachine::for_program(redeem)
             .map_err(|e| anyhow::anyhow!("BitMachine setup failed: {e}"))?;
         mac.exec(redeem, &env)
-            .map_err(|e| anyhow::anyhow!("Simplicity execution failed: {e}"))?;
+            .map_err(|e| rejected(RejectedStage::Execution, e))?;
     }
 
     Ok(())
