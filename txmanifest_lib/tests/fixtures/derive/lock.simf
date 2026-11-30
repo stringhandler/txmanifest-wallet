@@ -1,0 +1,6 @@
+// The smallest program with a compile param: spendable only beside an input locked to
+// OWNER_SCRIPT_HASH. The tests that use it only derive its address.
+fn main() {
+    let actual: u256 = unwrap(jet::input_script_hash(witness::OWNER_INPUT));
+    assert!(jet::eq_256(actual, param::OWNER_SCRIPT_HASH));
+}
