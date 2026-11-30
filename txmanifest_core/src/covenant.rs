@@ -145,10 +145,7 @@ pub fn compute_tapleaf_hash(
     let compiled = compile_program(source, arguments, &opts)?;
     let commit = compiled.commit();
     let cmr = commit.cmr();
-    let leaf_ver = simplicity_leaf_version();
-    let script = Script::from(cmr.as_ref().to_vec());
-    let tap_leaf = lwk_wollet::elements::taproot::TapLeafHash::from_script(&script, leaf_ver);
-    Ok(tap_leaf.to_byte_array())
+    Ok(tapleaf_hash(opts.family, cmr.as_ref()))
 }
 
 /// Compile a `.simf` file and return SHA256(scriptPubKey) of the resulting P2TR covenant address.
@@ -2439,6 +2436,47 @@ mod tests {
             hash_b, hash_c,
             "TapLeafHash::from_script must equal Simplicity C make_tapleaf"
         );
+    }
+
+    /// On Bitcoin the leaf is tagged as BIP-341 tags it, `TapLeaf`, not as Elements does.
+    /// A spend there reveals this hash, so the Elements one would never match it.
+    #[test]
+    fn tapleaf_is_tagged_for_the_programs_chain() {
+        let simf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/lending_v2/script_auth.simf");
+        let params = HashMap::from([("SCRIPT_HASH".to_string(), "11".repeat(32))]);
+        let hints = HashMap::from([("SCRIPT_HASH".to_string(), "bytes32".to_string())]);
+        let opts = CompileOpts {
+            family: ChainFamily::Bitcoin,
+            ..CompileOpts::default()
+        };
+
+        let hash = compute_tapleaf_hash(
+            &crate::programs::ProgramSource::read_unpinned(&simf_path).unwrap(),
+            &params,
+            &hints,
+            &opts,
+        )
+        .unwrap();
+
+        // The formula, from the CMR of the same program compiled against Bitcoin's jets.
+        let arguments: Arguments =
+            serde_json::from_str(&build_args_json(&params, &hints).unwrap()).unwrap();
+        let compiled = CompiledProgram::new(
+            std::fs::read_to_string(&simf_path).unwrap(),
+            arguments,
+            false,
+            Box::new(simplicityhl::ast::BitcoinJetHinter::new()),
+        )
+        .unwrap();
+        use lwk_wollet::elements::hashes::{sha256, Hash as _, HashEngine as _};
+        let tag = sha256::Hash::hash(b"TapLeaf");
+        let mut engine = sha256::HashEngine::default();
+        engine.input(tag.as_ref());
+        engine.input(tag.as_ref());
+        engine.input(&[0xbe, 0x20]); // Simplicity leaf version, then compact_size(32)
+        engine.input(compiled.commit().cmr().as_ref());
+        assert_eq!(hash, sha256::Hash::from_engine(engine).to_byte_array());
     }
 
     /// Verify that `compute_covenant_script_hash` produces the same result regardless of whether
