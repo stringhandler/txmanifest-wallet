@@ -4649,6 +4649,144 @@ fn eval_create_instance_fields(
 }
 
 // ---------------------------------------------------------------------------
+// Addresses outside an action
+
+/// A `utxo_type`'s address for one contract instance, and its program leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedUtxo {
+    /// The scriptPubKey's bytes, on whichever chain the deriver was loaded for.
+    pub script_pubkey: Vec<u8>,
+    /// `TapLeafHash` of the program's CMR: what a spend of the UTXO reveals in its witness.
+    pub program_leaf: [u8; 32],
+}
+
+/// Derives a template's `utxo_type` addresses for an instance and state values, exactly as
+/// the wallet does at an action's site, without running an action. A watcher needs this
+/// to recognise a contract's outputs and spends (watchtower-spec v0.2, section 4.4).
+///
+/// The manifest is parsed, and its programs read and checked against their pins, once,
+/// in [`UtxoDeriver::load`].
+pub struct UtxoDeriver {
+    manifest: Manifest,
+    programs: crate::programs::Programs,
+    template: String,
+    /// The template's fields and their types, as `run` sees a template action.
+    hints: std::collections::HashMap<String, String>,
+    network: crate::chain::Network,
+}
+
+impl UtxoDeriver {
+    /// `network` is any Liquid or Bitcoin network: a `chain::Network`, or LWK's
+    /// `ElementsNetwork`.
+    pub fn load(
+        manifest_path: &Path,
+        template: &str,
+        network: impl Into<crate::chain::Network>,
+    ) -> Result<Self> {
+        let raw = std::fs::read_to_string(manifest_path).with_context(|| {
+            format!("Failed to read manifest file: {}", manifest_path.display())
+        })?;
+        let manifest = Manifest::from_json_str(&raw).with_context(|| {
+            format!("Failed to parse manifest file: {}", manifest_path.display())
+        })?;
+        let Some(def) = manifest
+            .contract_templates
+            .as_ref()
+            .and_then(|t| t.get(template))
+        else {
+            anyhow::bail!("the manifest has no contract template '{template}'");
+        };
+        if def.actions.is_empty() {
+            anyhow::bail!("contract template '{template}' has no actions");
+        }
+        let hints = def
+            .fields
+            .iter()
+            .map(|(k, d)| (k.clone(), d.type_.clone()))
+            .collect();
+        let programs = crate::programs::Programs::load(
+            &manifest,
+            manifest_path.parent().unwrap_or(Path::new(".")),
+            crate::programs::Unpinned::Refuse,
+        )?;
+        Ok(Self {
+            manifest,
+            programs,
+            template: template.to_string(),
+            hints,
+            network: network.into(),
+        })
+    }
+
+    /// `instance` is the instance file's fields. `args` are the type's state params: a
+    /// closed-scope type binds them as a site's `args` (its other params take their
+    /// defaults); a legacy type's leaves read them as `params.X`.
+    pub fn derive(
+        &self,
+        utxo_type: &str,
+        instance: &std::collections::HashMap<String, String>,
+        args: &std::collections::HashMap<String, String>,
+    ) -> Result<DerivedUtxo> {
+        let ut = self.manifest.utxo_type(utxo_type)?;
+        let template = &self
+            .manifest
+            .contract_templates
+            .as_ref()
+            .expect("checked in load")[&self.template];
+        let base: std::collections::HashMap<String, String> = instance
+            .iter()
+            .filter(|(k, _)| self.hints.contains_key(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut ctx = ExecutionContext::new();
+        for (k, v) in &base {
+            ctx.set_compile_param(k.clone(), v.clone());
+        }
+        for (k, v) in args {
+            ctx.set_param(k, v.clone());
+        }
+        let site = serde_json::json!({
+            "utxo_type": utxo_type,
+            "args": args.keys().map(|k| (k.clone(), serde_json::Value::String(format!("params.{k}")))).collect::<serde_json::Map<_, _>>(),
+        });
+        // Neither scope reads the action without site compile_params, which this site has
+        // none of; any of the template's actions will do.
+        let action = template.actions.values().next().expect("checked in load");
+        let r = resolve_utxo_site(
+            ut,
+            ut.is_closed().then_some(&site),
+            &base,
+            &self.hints,
+            action,
+            &ctx,
+        )
+        .with_context(|| format!("utxo_type '{utxo_type}'"))?;
+        let program = self
+            .programs
+            .for_script(ut.script.as_ref())
+            .with_context(|| format!("utxo_type '{utxo_type}'"))?;
+        let script_pubkey = covenant::covenant_script_pubkey_for(
+            program,
+            &r.compile_params,
+            &r.type_hints,
+            &r.leaf_payloads,
+            self.network,
+            self.manifest.compile_opts(),
+        )?;
+        let program_leaf = covenant::compute_tapleaf_hash(
+            program,
+            &r.compile_params,
+            &r.type_hints,
+            self.manifest.compile_opts(),
+        )?;
+        Ok(DerivedUtxo {
+            script_pubkey,
+            program_leaf,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Headless API
 
 /// One UTXO to pre-populate in the temporary state file for a headless run.
@@ -6956,5 +7094,100 @@ mod tests {
         // Found through anyhow, as run and run_headless return it.
         let err = anyhow::anyhow!("finalize failed").context(failed.clone());
         assert_eq!(err.downcast_ref::<DryRunFailed>(), Some(&failed));
+    }
+
+    /// `UtxoDeriver`, outside any action, derives the address the covenant expects from the
+    /// instance and the state values a watcher has, and the program leaf a spend reveals.
+    /// The fixture has one program at a legacy-scope type and a closed-scope type, each
+    /// committing to a DEBT in a tapdata leaf. It is derived on Liquid and, with the
+    /// manifest's chain changed, on Bitcoin.
+    #[test]
+    fn utxo_deriver_derives_what_the_covenant_expects() {
+        use crate::chain::Network;
+        use std::collections::HashMap;
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/derive");
+        let program =
+            crate::programs::ProgramSource::read_unpinned(fixture.join("lock.simf")).unwrap();
+        let liquid = std::fs::read_to_string(fixture.join("txmanifest.json")).unwrap();
+
+        let owner = "11".repeat(32);
+        let params = HashMap::from([("OWNER_SCRIPT_HASH".to_string(), owner.clone())]);
+        let hints = HashMap::from([("OWNER_SCRIPT_HASH".to_string(), "bytes32".to_string())]);
+        // An instance file can hold more than the template's fields. Only those count.
+        let instance = HashMap::from([
+            ("OWNER_SCRIPT_HASH".to_string(), owner),
+            ("NOT_A_TEMPLATE_FIELD".to_string(), "ignored".to_string()),
+        ]);
+        let debt = |d: u64| HashMap::from([("DEBT".to_string(), d.to_string())]);
+
+        for (chain, network) in [
+            ("liquid", Network::LiquidTestnet),
+            ("bitcoin", Network::BitcoinSignet),
+        ] {
+            // The same manifest on the other chain, beside a copy of its program.
+            let dir =
+                std::env::temp_dir().join(format!("txm-derive-{chain}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(fixture.join("lock.simf"), dir.join("lock.simf")).unwrap();
+            let text = liquid.replace(r#""chain": "liquid""#, &format!(r#""chain": "{chain}""#));
+            assert!(text.contains(&format!(r#""chain": "{chain}""#)));
+            std::fs::write(dir.join("txmanifest.json"), &text).unwrap();
+            let manifest = Manifest::from_json_str(&text).unwrap();
+
+            let expected = |d: u64| {
+                crate::covenant::covenant_script_pubkey_for(
+                    &program,
+                    &params,
+                    &hints,
+                    &[d.to_be_bytes().to_vec()],
+                    network,
+                    manifest.compile_opts(),
+                )
+                .unwrap()
+            };
+            let leaf = crate::covenant::compute_tapleaf_hash(
+                &program,
+                &params,
+                &hints,
+                manifest.compile_opts(),
+            )
+            .unwrap();
+
+            let deriver = UtxoDeriver::load(&dir.join("txmanifest.json"), "debt", network).unwrap();
+            for utxo_type in ["legacy_state", "closed_state"] {
+                let at_100 = deriver.derive(utxo_type, &instance, &debt(100)).unwrap();
+                assert_eq!(at_100.script_pubkey, expected(100), "{chain} {utxo_type}");
+                // The state value binds the address, and the program leaf doesn't move with it.
+                let at_250 = deriver.derive(utxo_type, &instance, &debt(250)).unwrap();
+                assert_eq!(at_250.script_pubkey, expected(250), "{chain} {utxo_type}");
+                assert_ne!(
+                    at_100.script_pubkey, at_250.script_pubkey,
+                    "{chain} {utxo_type}"
+                );
+                assert_eq!(
+                    (at_100.program_leaf, at_250.program_leaf),
+                    (leaf, leaf),
+                    "{chain} {utxo_type}"
+                );
+            }
+
+            // A closed-scope type refuses a site that leaves a declared param unbound.
+            assert!(deriver
+                .derive("closed_state", &instance, &HashMap::new())
+                .is_err());
+            assert!(deriver
+                .derive("no_such_type", &instance, &HashMap::new())
+                .is_err());
+            assert!(
+                UtxoDeriver::load(&dir.join("txmanifest.json"), "no_such_template", network)
+                    .is_err()
+            );
+            // LWK's network type is accepted as it is.
+            if let Some(lwk) = network.elements_network() {
+                assert!(UtxoDeriver::load(&dir.join("txmanifest.json"), "debt", lwk).is_ok());
+            }
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 }

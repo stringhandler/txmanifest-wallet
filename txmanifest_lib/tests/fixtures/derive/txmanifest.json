@@ -1,0 +1,140 @@
+{
+  "$comment": "A fixture for UtxoDeriver: one program at two utxo_types that commit to a DEBT in a tapdata leaf, one with the legacy scope and one with a closed scope. Not an example.",
+  "manifest_version": "0.3.1",
+  "protocol": "derive-fixture",
+  "chain": "liquid",
+  "requires": [
+    "simplicity"
+  ],
+  "simplicity_hl": {
+    "version": "0.7.1"
+  },
+  "utxo_types": {
+    "legacy_state": {
+      "description": "Legacy scope: compile params come from the instance, and the leaf reads params.DEBT.",
+      "script": {
+        "type": "simplicity",
+        "source": "./lock.simf",
+        "source_hash": "sha256:25b3ae1c9777525c2bcd24fb9758f864bfdb7b92f46c6eba04972cd2127b86b6",
+        "compile_params": {
+          "OWNER_SCRIPT_HASH": "OWNER_SCRIPT_HASH"
+        },
+        "extra_leaves": [
+          {
+            "type": "tapdata",
+            "payload": [
+              {
+                "value": "params.DEBT",
+                "type": "u64",
+                "endian": "be"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "closed_state": {
+      "description": "Closed scope: the type declares every value it reads. DEBT is bound at each site.",
+      "params": {
+        "OWNER_SCRIPT_HASH": {
+          "type": "bytes32",
+          "default": "instance.OWNER_SCRIPT_HASH"
+        },
+        "DEBT": {
+          "type": "u64"
+        }
+      },
+      "script": {
+        "type": "simplicity",
+        "source": "./lock.simf",
+        "source_hash": "sha256:25b3ae1c9777525c2bcd24fb9758f864bfdb7b92f46c6eba04972cd2127b86b6",
+        "extra_leaves": [
+          {
+            "type": "tapdata",
+            "payload": [
+              {
+                "value": "params.DEBT",
+                "type": "u64",
+                "endian": "be"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "contract_templates": {
+    "debt": {
+      "fields": {
+        "OWNER_SCRIPT_HASH": {
+          "type": "bytes32"
+        }
+      },
+      "actions": {
+        "Open": {
+          "params": {
+            "DEBT": {
+              "type": "u64"
+            }
+          },
+          "inputs": [
+            {
+              "id": "funds",
+              "utxo_source": "wallet",
+              "asset": "lbtc"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "state",
+              "destination": {
+                "utxo_type": "closed_state",
+                "args": {
+                  "DEBT": "params.DEBT"
+                }
+              },
+              "asset": "lbtc",
+              "amount_sat": "1000"
+            },
+            {
+              "id": "change",
+              "destination": "change",
+              "asset": "lbtc",
+              "optional": true
+            }
+          ]
+        },
+        "OpenLegacy": {
+          "params": {
+            "DEBT": {
+              "type": "u64"
+            }
+          },
+          "inputs": [
+            {
+              "id": "funds",
+              "utxo_source": "wallet",
+              "asset": "lbtc"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "state",
+              "destination": {
+                "utxo_type": "legacy_state"
+              },
+              "asset": "lbtc",
+              "amount_sat": "1000"
+            },
+            {
+              "id": "change",
+              "destination": "change",
+              "asset": "lbtc",
+              "optional": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}
