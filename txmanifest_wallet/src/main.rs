@@ -1096,6 +1096,7 @@ fn main() -> Result<()> {
                     tx_manifest_lib::programs::Unpinned::Refuse
                 },
             )
+            .map(drop)
         }
 
         Commands::Validate {
