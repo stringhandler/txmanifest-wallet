@@ -5,6 +5,7 @@
   "description": "Carry a message inside a confidential output's value rangeproof. Elements uses only the first 64 bytes of a rangeproof's message field, so about 3125 bytes per output are free \u2014 at no cost in transaction size or fee, and readable only by the holder of the output's blinding key.",
   "chain": "liquid",
   "requires": [
+    "embed",
     "nostr"
   ],
   "actions": {

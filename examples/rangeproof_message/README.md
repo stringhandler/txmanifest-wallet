@@ -31,8 +31,11 @@ For the nostr form the wallet fills in `pubkey`, `id` and `sig`, so what lands o
 a complete NIP-01 event a relay will accept. The manifest never carries a secret:
 `sign_with` names a wallet key, and the nostr identity is that key's x-only pubkey, the
 one `info` prints. The wallet's oracle key is refused: an oracle key signs attestations
-and nothing else. A manifest that uses the nostr form declares `"requires": ["nostr"]`,
-so a wallet with no nostr signer can refuse it up front.
+and nothing else.
+
+A manifest with a `rangeproof_embed` declares `"requires": ["embed"]`, so a
+wallet that can't write a rangeproof's message refuses it up front instead of sending the
+output without one. The nostr form adds `"nostr"`, for a wallet with no nostr signer.
 
 A message only exists on a confidential output. `validate` rejects one on a change,
 OP_RETURN, burn, fee or `script_hash` destination, or on an output that sets

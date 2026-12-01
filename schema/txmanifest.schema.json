@@ -155,6 +155,7 @@
           "description": "A capability defined by this format.",
           "enum": [
             "simplicity",
+            "embed",
             "nostr"
           ]
         },

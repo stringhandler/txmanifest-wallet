@@ -1617,6 +1617,7 @@ mod tests {
         let validate_output = |output: &str| {
             let manifest = Manifest::from_json_str(&format!(
                 r#"{{ "manifest_version": "0.3.1", "protocol": "t",
+                      "requires": ["embed"],
                       "actions": {{ "A": {{ "outputs": [ {output} ] }} }} }}"#
             ))
             .expect("manifest should parse");
@@ -1678,11 +1679,11 @@ mod tests {
     #[test]
     fn a_rangeproof_embed_is_measured_only_when_it_is_a_literal() {
         let validate_embed = |embed: &str| {
-            // The nostr form needs its capability declared; that rule has its own test.
+            // An embed needs its capabilities declared; that rule has its own test.
             let requires = if embed.contains("nostr") {
-                r#"["nostr"]"#
+                r#"["embed", "nostr"]"#
             } else {
-                "[]"
+                r#"["embed"]"#
             };
             let manifest = Manifest::from_json_str(&format!(
                 r#"{{ "manifest_version": "0.3.1", "protocol": "t", "requires": {requires},
@@ -1729,10 +1730,10 @@ mod tests {
         );
     }
 
-    /// Signing a nostr event is something a wallet may not do, so a manifest that asks for
-    /// it says so in `requires`. Carrying plain bytes asks for nothing.
+    /// Writing a rangeproof's message, and signing a nostr event to put there, are things a
+    /// wallet may not do, so a manifest that asks for either says so in `requires`.
     #[test]
-    fn a_nostr_embed_needs_the_nostr_capability() {
+    fn a_rangeproof_embed_needs_its_capabilities() {
         let issues = |requires: &str, embed: &str| {
             let manifest = Manifest::from_json_str(&format!(
                 r#"{{ "manifest_version": "0.3.1", "protocol": "t", "requires": {requires},
@@ -1743,11 +1744,18 @@ mod tests {
             .expect("manifest should parse");
             messages(&validate(&manifest))
         };
+        let embed = r#"["embed"]"#;
+        let both = r#"["embed", "nostr"]"#;
         let nostr = r#"{"nostr":{"content":"hi"}}"#;
-        assert!(issues("[]", nostr).contains("uses 'nostr' but does not declare it"));
-        assert!(issues(r#"["nostr"]"#, nostr).is_empty());
-        assert!(issues("[]", r#""hello""#).is_empty());
-        assert!(issues(r#"["nostr"]"#, r#""hello""#).contains("declares 'nostr' but nothing"));
+
+        assert!(issues("[]", r#""hello""#).contains("uses 'embed' but does not declare it"));
+        assert!(issues(embed, r#""hello""#).is_empty());
+
+        // The nostr form needs both: one to carry the event, one to sign it.
+        assert!(issues(embed, nostr).contains("uses 'nostr' but does not declare it"));
+        assert!(issues(r#"["nostr"]"#, nostr).contains("uses 'embed' but does not declare it"));
+        assert!(issues(both, nostr).is_empty());
+        assert!(issues(both, r#""hello""#).contains("declares 'nostr' but nothing"));
     }
 
     /// Bitcoin has no rangeproofs. A message there would be dropped without a word, so it
