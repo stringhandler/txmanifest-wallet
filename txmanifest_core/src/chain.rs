@@ -260,11 +260,20 @@ pub enum CoreCapability {
     /// A manifest that declares no `utxo_types` with a `script` does not need this, and
     /// can target a stock Bitcoin node.
     Simplicity,
-    /// Signing a nostr event with a wallet key as the transaction is built, for a
-    /// `rangeproof_embed.nostr`.
+    /// Carrying a message inside a confidential output's value rangeproof, for any
+    /// `rangeproof_embed`.
     ///
-    /// Unlike `simplicity` this is something the wallet does, not the chain: a wallet with
-    /// no nostr signer relies on it to refuse such a manifest up front.
+    /// Unlike `simplicity` this is something the wallet does, not the chain: a stock
+    /// blinder writes its own rangeproof message, so a wallet that cannot replace it would
+    /// build the transaction and drop the message without a word. Such a wallet relies on
+    /// this to refuse the manifest up front.
+    RangeproofEmbed,
+    /// Signing a nostr event with a wallet key as the transaction is built, for a
+    /// `rangeproof_embed.nostr`. Declared alongside `embed`, which carries the
+    /// signed event.
+    ///
+    /// Also something the wallet does: a wallet with no nostr signer relies on it to
+    /// refuse such a manifest up front.
     Nostr,
 }
 
@@ -273,6 +282,7 @@ impl CoreCapability {
     pub fn as_str(self) -> &'static str {
         match self {
             CoreCapability::Simplicity => "simplicity",
+            CoreCapability::RangeproofEmbed => "embed",
             CoreCapability::Nostr => "nostr",
         }
     }
@@ -282,11 +292,18 @@ impl Capability {
     /// The Simplicity capability, spelled out for call sites.
     pub const SIMPLICITY: Capability = Capability::Core(CoreCapability::Simplicity);
 
+    /// The capability to carry a message in a rangeproof.
+    pub const RANGEPROOF_EMBED: Capability = Capability::Core(CoreCapability::RangeproofEmbed);
+
     /// The nostr-signing capability.
     pub const NOSTR: Capability = Capability::Core(CoreCapability::Nostr);
 
     /// Every core capability this build defines.
-    pub const CORE: [CoreCapability; 2] = [CoreCapability::Simplicity, CoreCapability::Nostr];
+    pub const CORE: [CoreCapability; 3] = [
+        CoreCapability::Simplicity,
+        CoreCapability::RangeproofEmbed,
+        CoreCapability::Nostr,
+    ];
 
     /// Build a namespaced capability, validating both halves.
     pub fn namespaced(
@@ -323,6 +340,11 @@ impl Capability {
                 "covenant programs need a validator that executes Simplicity tapleaves; on \
                  Bitcoin that is the BINANA 2026-0003 soft fork, which no public network has \
                  activated"
+                    .to_string()
+            }
+            Capability::Core(CoreCapability::RangeproofEmbed) => {
+                "a `rangeproof_embed` needs a wallet that writes the rangeproof's message, \
+                 on a chain with confidential amounts"
                     .to_string()
             }
             Capability::Core(CoreCapability::Nostr) => {
@@ -566,7 +588,11 @@ impl Network {
         if simplicity_live {
             caps.insert(Capability::SIMPLICITY);
         }
-        // This wallet signs nostr events itself, whatever the network.
+        // What this wallet does itself rather than the node. It signs nostr events whatever
+        // the network, but can only put a message in a rangeproof where there is one.
+        if self.family().has_confidential_amounts() {
+            caps.insert(Capability::RANGEPROOF_EMBED);
+        }
         caps.insert(Capability::NOSTR);
         caps
     }

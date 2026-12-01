@@ -1851,8 +1851,11 @@ impl Manifest {
     /// any other program reference — a `tapleaf` or `simf_fn` compute, or a `programs`
     /// entry — since computing a tapleaf hash compiles the program just as deriving a
     /// covenant address does. A wallet without a compiler relies on this to refuse such a
-    /// manifest up front rather than fail partway through. Namespaced capabilities are
-    /// never inferred — this crate does not know what they mean, so only the author can
+    /// manifest up front rather than fail partway through.
+    ///
+    /// The rest is what the wallet itself must do: any `rangeproof_embed` needs
+    /// `embed`, and its nostr form needs `nostr` as well. Namespaced
+    /// capabilities are never inferred — this crate does not know what they mean, so only the author can
     /// say one is needed.
     pub fn inferred_capabilities(&self) -> Capabilities {
         let mut caps = Capabilities::none();
@@ -1865,15 +1868,18 @@ impl Manifest {
         if uses_covenants || !program_refs.is_empty() {
             caps.insert(Capability::SIMPLICITY);
         }
-        let signs_nostr = self.all_actions().iter().any(|(_, action)| {
-            action
+        for (_, action) in self.all_actions() {
+            for embed in action
                 .outputs
                 .iter()
                 .flatten()
-                .any(|o| matches!(o.rangeproof_embed, Some(RangeproofEmbed::Nostr(_))))
-        });
-        if signs_nostr {
-            caps.insert(Capability::NOSTR);
+                .filter_map(|o| o.rangeproof_embed.as_ref())
+            {
+                caps.insert(Capability::RANGEPROOF_EMBED);
+                if matches!(embed, RangeproofEmbed::Nostr(_)) {
+                    caps.insert(Capability::NOSTR);
+                }
+            }
         }
         caps
     }

@@ -54,9 +54,11 @@ unless it uses a Simplicity program without declaring `simplicity`.
   OP_RETURN, burn, fee or `script_hash` destination, nor with `"confidential": false`,
   nor on a chain without confidential amounts. A string written as a reference
   (`params.X`, `instance.X`) must resolve.
-- **The `nostr` capability.** A manifest with a `rangeproof_embed.nostr` must declare
-  `"requires": ["nostr"]`, inferred and checked as `simplicity` is, so a wallet that
-  doesn't sign nostr events can refuse it up front.
+- **The `embed` and `nostr` capabilities.** A manifest with a
+  `rangeproof_embed` must declare `"requires": ["embed"]`, and one with a
+  `rangeproof_embed.nostr` must also declare `"nostr"`. Both are inferred and checked as
+  `simplicity` is, so a wallet that can't write a rangeproof's message, or doesn't sign
+  nostr events, can refuse the manifest up front.
 
 ### Rules
 
