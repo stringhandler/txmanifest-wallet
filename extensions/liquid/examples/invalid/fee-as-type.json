@@ -1,0 +1,14 @@
+{
+  "$comment": "The fee destination is an extension's alternative, so it is a prefixed key and not a value of the core's `type`.",
+  "$txm::expect": "liquid.fee",
+  "manifest_version": "0.4.0",
+  "protocol": "fee-as-type",
+  "requires": ["liquid"],
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "fee", "destination": { "type": "fee" } }
+      ]
+    }
+  }
+}

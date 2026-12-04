@@ -1,0 +1,16 @@
+{
+  "$comment": "`chain` and `requires` must agree. `liquid` needs an Elements chain.",
+  "$txm::expect": "needs an Elements chain",
+  "manifest_version": "0.4.0",
+  "protocol": "on-bitcoin",
+  "chain": "bitcoin",
+  "requires": ["liquid"],
+  "actions": {
+    "Pay": {
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000" },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

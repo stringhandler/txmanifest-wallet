@@ -1,0 +1,14 @@
+{
+  "$comment": "A `liquid.` field needs `liquid` in `requires`, directly or through an extension that depends on it.",
+  "$txm::expect": "uses the 'liquid' extension but does not list it",
+  "manifest_version": "0.4.0",
+  "protocol": "not-listed",
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000", "liquid.asset": "lbtc" },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

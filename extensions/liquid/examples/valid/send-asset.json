@@ -1,0 +1,25 @@
+{
+  "$comment": "An asset sent to an address, blinded, with the rest of that asset declared as change. `allow_change` lets the L-BTC that pays the fee come back too.",
+  "manifest_version": "0.4.0",
+  "protocol": "send-asset",
+  "requires": ["liquid"],
+  "actions": {
+    "Send": {
+      "allow_change": true,
+      "params": {
+        "dest":  { "type": "string" },
+        "token": { "type": "liquid.asset_id" }
+      },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet",
+          "amount_sat": { "min_amount": "1000" },
+          "liquid.asset": "{params.token}" }
+      ],
+      "outputs": [
+        { "id": "payment", "destination": "{params.dest}", "amount_sat": "1000",
+          "liquid.asset": "{params.token}", "liquid.confidential": true },
+        { "id": "token_change", "destination": "change", "liquid.asset": "{params.token}" }
+      ]
+    }
+  }
+}

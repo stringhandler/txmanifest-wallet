@@ -1,0 +1,14 @@
+{
+  "$comment": "The field is `liquid.asset`. An unprefixed key the core does not define is an error, not something to ignore.",
+  "$txm::expect": "unknown field `asset`",
+  "manifest_version": "0.4.0",
+  "protocol": "unprefixed-asset",
+  "requires": ["liquid"],
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000", "asset": "lbtc" }
+      ]
+    }
+  }
+}

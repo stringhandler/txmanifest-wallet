@@ -1,0 +1,17 @@
+{
+  "$comment": "A manifest with no `liquid.` field lists nothing. On Liquid it moves the policy asset; the same file runs on Bitcoin with `\"chain\": \"bitcoin\"`.",
+  "manifest_version": "0.4.0",
+  "protocol": "no-liquid-fields",
+  "actions": {
+    "Pay": {
+      "allow_change": true,
+      "params": { "dest": { "type": "string" } },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "amount_sat": { "min_amount": "1000" } }
+      ],
+      "outputs": [
+        { "id": "payment", "destination": "{params.dest}", "amount_sat": "1000" }
+      ]
+    }
+  }
+}
