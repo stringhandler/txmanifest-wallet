@@ -1,0 +1,38 @@
+{
+  "$comment": "A program named once in the programs table and used twice: as a covenant, and for its tapleaf hash. The output binds one compile param at the place the type is named.",
+  "manifest_version": "0.4.0",
+  "protocol": "programs-table-and-tapleaf",
+  "requires": ["simplicityhl", "liquid"],
+  "simplicityhl.programs": {
+    "leaf": {
+      "source": "./leaf.simf",
+      "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "simplicity_hl_version": "0.7.1"
+    }
+  },
+  "utxo_types": {
+    "state": {
+      "liquid.asset": "lbtc",
+      "simplicityhl.script": { "program": "leaf" }
+    }
+  },
+  "actions": {
+    "Open": {
+      "allow_change": true,
+      "params": {
+        "LEAF_HASH": { "type": "bytes32",
+                       "compute": { "simplicityhl.tapleaf": { "program": "leaf" } } },
+        "X": { "type": "u64" }
+      },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "amount_sat": { "min_amount": "1000" } }
+      ],
+      "outputs": [
+        { "id": "state_out",
+          "destination": { "utxo_type": "state",
+                           "simplicityhl.compile_params": { "X": "{params.X}" } },
+          "amount_sat": "1000" }
+      ]
+    }
+  }
+}

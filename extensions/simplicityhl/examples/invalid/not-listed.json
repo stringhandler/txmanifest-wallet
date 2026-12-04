@@ -1,0 +1,10 @@
+{
+  "$comment": "`simplicity` says a wallet can spend a covenant. It does not say the wallet can compile one from source; that is `simplicityhl`.",
+  "$txm::expect": "uses the 'simplicityhl' extension but does not list it",
+  "manifest_version": "0.4.0",
+  "protocol": "not-listed",
+  "requires": ["simplicity"],
+  "utxo_types": {
+    "vault": { "simplicityhl.script": { "source": "./p2pk.simf" } }
+  }
+}
