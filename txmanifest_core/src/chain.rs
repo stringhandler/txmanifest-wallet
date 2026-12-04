@@ -1,47 +1,50 @@
-//! Which ledger a manifest targets, and what that ledger can do.
+//! Which ledger a manifest targets, which extensions it needs, and what a target provides.
 //!
 //! Everything in this engine was written against Liquid/Elements, where a great deal is
 //! simply assumed: outputs carry an asset id, amounts may be blinded, the fee is its own
 //! `TxOut`, taproot tagged hashes are domain-separated with an `/elements` suffix, and a
 //! Simplicity tapleaf will be executed by the validator. None of those hold on Bitcoin.
 //!
-//! This module is the seam. It splits the assumptions into three kinds, because they are
-//! settled by different parties at different times:
+//! This module is the seam. It holds three things, settled by different parties at
+//! different times:
 //!
-//! - **[`ChainFamily`] properties** — what follows from the ledger itself. Whether outputs
-//!   carry an asset id, whether amounts can be blinded, whether the fee is its own output,
-//!   which taproot tag domain applies. Nobody declares these: `chain: "bitcoin"` already
-//!   says there are no native assets, and a manifest repeating that in a feature list
-//!   would only create a second place to disagree.
-//! - **[`Capability`]** — what a *manifest* must state because the chain alone does not
-//!   settle it. Today that is exactly one thing, [`Capability::SIMPLICITY`], because
-//!   Simplicity is a soft fork on Bitcoin rather than a property of it. Plus whatever
-//!   third parties define under their own namespace.
+//! - **[`ChainFamily`]** — the ledger a manifest is written for (`chain`), and what
+//!   follows from the ledger itself: whether outputs carry an asset id, whether amounts
+//!   can be blinded, whether the fee is its own output, which taproot tag domain applies.
+//! - **[`Capability`]** — an *extension*: an optional part of the format that a manifest
+//!   lists in `requires` and a wallet may lack. The format defines seven
+//!   ([`CoreCapability`]); anyone may define more under a namespace.
 //! - **[`Activation`]** — what the specific node being talked to actually provides. This
 //!   is configuration, not discovery.
 //!
-//! # Why the core capability set is so small
+//! # Extensions
 //!
-//! An earlier cut of this module also had `multi-asset`, `asset-issuance` and
-//! `confidential-amounts` as declarable capabilities. They came out: every one of them is
-//! implied by `chain`, so declaring them was redundant, and a redundant declaration is a
-//! declaration that can be wrong. The checks they powered did not go away — a manifest
-//! using issuance on Bitcoin is still an error — they just read the chain instead of a
-//! restatement of it. See [`ChainFamily::has_native_assets`] and its neighbours.
+//! The format is a core plus extensions (`docs/decisions/0002-extensions.md`). The core
+//! is a transaction in one coin with visible amounts, which every supported chain can
+//! build, and it defines no `requires` entry of its own. Everything else is an
+//! extension, and every one is must-understand: a wallet that does not implement a
+//! listed extension refuses the manifest.
 //!
-//! What is left in [`Capability`] is the residue that genuinely cannot be inferred: a soft
-//! fork's activation state, and features this crate has never heard of.
+//! Every field an extension adds is prefixed with its id (`liquid.asset`,
+//! `acme::memo.text`), so the key alone says whose it is ([`Capability::of_key`]) and a
+//! manifest uses an extension exactly when one of its keys carries that prefix.
 //!
-//! # Namespaces
+//! `liquid` is listed like any other, although `chain` already implies it. An earlier
+//! cut had `multi-asset`, `asset-issuance` and `confidential-amounts` as capabilities
+//! and removed them as restatements of `chain`. They are back, as `liquid` and
+//! `issuance`, for a reason that reasoning missed: a chain having issuance does not
+//! mean a wallet on that chain can issue. `chain` stays for now and must agree with
+//! `requires`; see `docs/decisions/0004-first-extensions.md`.
 //!
-//! A bare name (`simplicity`) is defined by this format and comes from a closed set — an
+//! # Names
+//!
+//! A bare name (`liquid`) is defined by this format and comes from a closed set — an
 //! unrecognized bare name is an error, because it is almost always a typo, and silently
 //! ignoring it would mean a manifest requesting nothing while appearing to request
-//! something. A name containing `::` (`custom::my-feature`, `mosaik::tessera`) belongs to
-//! whoever owns that namespace. This crate cannot check those, so it carries them through:
-//! they parse, they round-trip, and a target satisfies them only by declaring them in
-//! [`Activation::extensions`]. That is what lets a downstream tool extend the vocabulary
-//! without patching this crate or colliding with a future core name.
+//! something. A name containing `::` (`acme::memo`) belongs to whoever owns that
+//! namespace. This crate cannot check those, so it carries them through: they parse,
+//! they round-trip, and a target satisfies them only by declaring them in
+//! [`Activation::extensions`].
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -245,65 +248,138 @@ pub enum Capability {
     Namespaced { namespace: String, name: String },
 }
 
-/// A capability this format defines itself. Bare names, closed set.
+/// An extension this format defines itself. Bare names, closed set.
+///
+/// Each is specified in `extensions/<name>/README.md`. The order here is the order they
+/// are listed in: what a chain has first, then what a wallet does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CoreCapability {
-    /// Covenant `utxo_types` backed by SimplicityHL programs, spent through a Simplicity
-    /// tapleaf the validator executes.
-    ///
-    /// The one core capability, because it is the one thing the `chain` field does not
-    /// settle. On Elements it is live. On Bitcoin it is a proposed soft fork (BINANA
-    /// 2026-0003) — implemented in the C library, but not activated on mainnet, testnet,
-    /// or the default signet — so whether a given Bitcoin node honours it is a property of
-    /// that node, not of Bitcoin.
-    ///
-    /// A manifest that declares no `utxo_types` with a `script` does not need this, and
-    /// can target a stock Bitcoin node.
-    Simplicity,
+    /// Assets, blinded amounts and an explicit fee output: what an Elements chain has
+    /// beyond a plain transaction. Fields prefixed `liquid.`.
+    Liquid,
+    /// Creating an asset, and creating more of one. Fields prefixed `issuance.`.
+    /// Depends on `liquid`.
+    Issuance,
     /// Carrying a message inside a confidential output's value rangeproof, for any
-    /// `rangeproof_embed`.
+    /// `embed.rangeproof`. Depends on `liquid`.
     ///
-    /// Unlike `simplicity` this is something the wallet does, not the chain: a stock
-    /// blinder writes its own rangeproof message, so a wallet that cannot replace it would
-    /// build the transaction and drop the message without a word. Such a wallet relies on
-    /// this to refuse the manifest up front.
+    /// Something the wallet does, not the chain: a stock blinder writes its own rangeproof
+    /// message, so a wallet that cannot replace it would build the transaction and drop
+    /// the message without a word. Such a wallet relies on this to refuse the manifest up
+    /// front.
     Embed,
     /// Signing a nostr event with a wallet key as the transaction is built, for a
-    /// `rangeproof_embed.nostr`. Declared alongside `embed`, which carries the
-    /// signed event.
-    ///
-    /// Also something the wallet does: a wallet with no nostr signer relies on it to
-    /// refuse such a manifest up front.
+    /// `nostr.event` inside an `embed.rangeproof`. Depends on `embed`.
     Nostr,
+    /// What a Simplicity covenant is on chain: the tapleaf, the witness stack, the padding.
+    /// It adds no fields; the extensions that name a program depend on it.
+    ///
+    /// On Elements it is live. On Bitcoin it is a proposed soft fork (BINANA 2026-0003) —
+    /// implemented in the C library, but not activated on mainnet, testnet, or the default
+    /// signet — so whether a given Bitcoin node honours it is a property of that node, not
+    /// of Bitcoin.
+    Simplicity,
+    /// Naming a Simplicity program by its SimplicityHL source, which the wallet compiles.
+    /// Fields prefixed `simplicityhl.`. Depends on `simplicity`.
+    Simplicityhl,
+    /// Naming a Simplicity program by a compiled SOF object. Fields prefixed `sof.`.
+    /// Depends on `simplicity`. Specified as a draft; this build does not implement it.
+    Sof,
 }
 
 impl CoreCapability {
-    /// Canonical bare name.
+    /// Canonical bare name, which is also the prefix of the fields it adds.
     pub fn as_str(self) -> &'static str {
         match self {
-            CoreCapability::Simplicity => "simplicity",
+            CoreCapability::Liquid => "liquid",
+            CoreCapability::Issuance => "issuance",
             CoreCapability::Embed => "embed",
             CoreCapability::Nostr => "nostr",
+            CoreCapability::Simplicity => "simplicity",
+            CoreCapability::Simplicityhl => "simplicityhl",
+            CoreCapability::Sof => "sof",
+        }
+    }
+
+    /// The extensions this one is built on. A wallet that implements it implements these
+    /// too. This says nothing about `requires`: a manifest lists each extension whose
+    /// fields it has, by name, and listing one never lists another.
+    pub fn depends_on(self) -> &'static [CoreCapability] {
+        match self {
+            CoreCapability::Liquid | CoreCapability::Simplicity => &[],
+            CoreCapability::Issuance | CoreCapability::Embed => &[CoreCapability::Liquid],
+            CoreCapability::Nostr => &[CoreCapability::Embed],
+            CoreCapability::Simplicityhl | CoreCapability::Sof => &[CoreCapability::Simplicity],
         }
     }
 }
 
 impl Capability {
-    /// The Simplicity capability, spelled out for call sites.
-    pub const SIMPLICITY: Capability = Capability::Core(CoreCapability::Simplicity);
+    /// The `liquid` extension.
+    pub const LIQUID: Capability = Capability::Core(CoreCapability::Liquid);
 
-    /// The capability to carry a message in a rangeproof.
+    /// The `issuance` extension.
+    pub const ISSUANCE: Capability = Capability::Core(CoreCapability::Issuance);
+
+    /// The `embed` extension: a message in a rangeproof.
     pub const EMBED: Capability = Capability::Core(CoreCapability::Embed);
 
-    /// The nostr-signing capability.
+    /// The `nostr` extension: signing a nostr event.
     pub const NOSTR: Capability = Capability::Core(CoreCapability::Nostr);
 
-    /// Every core capability this build defines.
-    pub const CORE: [CoreCapability; 3] = [
-        CoreCapability::Simplicity,
+    /// The `simplicity` extension: Simplicity covenants on chain.
+    pub const SIMPLICITY: Capability = Capability::Core(CoreCapability::Simplicity);
+
+    /// The `simplicityhl` extension: programs named by SimplicityHL source.
+    pub const SIMPLICITYHL: Capability = Capability::Core(CoreCapability::Simplicityhl);
+
+    /// The `sof` extension: programs named by a compiled object.
+    pub const SOF: Capability = Capability::Core(CoreCapability::Sof);
+
+    /// Every extension this format defines.
+    pub const CORE: [CoreCapability; 7] = [
+        CoreCapability::Liquid,
+        CoreCapability::Issuance,
         CoreCapability::Embed,
         CoreCapability::Nostr,
+        CoreCapability::Simplicity,
+        CoreCapability::Simplicityhl,
+        CoreCapability::Sof,
     ];
+
+    /// The extension a manifest key belongs to, or `None` for a core key.
+    ///
+    /// Every field an extension adds is written `<id>.<field>`, so the key alone says whose
+    /// it is: `liquid.asset` is `liquid`'s, `acme::memo.text` is `acme::memo`'s. A dotted
+    /// key whose prefix is neither a named extension nor a well-formed proprietary id is
+    /// not an extension field (`instance.X` in a hook block, say).
+    pub fn of_key(key: &str) -> Option<Capability> {
+        let (prefix, field) = key.split_once('.')?;
+        if field.is_empty() {
+            return None;
+        }
+        match prefix.split_once(NAMESPACE_SEP) {
+            None => Capability::CORE
+                .iter()
+                .copied()
+                .find(|c| c.as_str() == prefix)
+                .map(Capability::Core),
+            Some((ns, name)) => Capability::namespaced(ns, name).ok(),
+        }
+    }
+
+    /// The extensions this one is built on. A proprietary extension's are unknown here.
+    pub fn depends_on(&self) -> Vec<Capability> {
+        match self {
+            Capability::Core(c) => c
+                .depends_on()
+                .iter()
+                .copied()
+                .map(Capability::Core)
+                .collect(),
+            Capability::Namespaced { .. } => Vec::new(),
+        }
+    }
 
     /// Build a namespaced capability, validating both halves.
     pub fn namespaced(
@@ -333,26 +409,38 @@ impl Capability {
         matches!(self, Capability::Core(_))
     }
 
-    /// One line on why a target that lacks this capability cannot run the manifest.
+    /// One line on why a target that lacks this extension cannot run the manifest.
     pub fn unsupported_hint(&self) -> String {
         match self {
-            Capability::Core(CoreCapability::Simplicity) => {
-                "covenant programs need a validator that executes Simplicity tapleaves; on \
-                 Bitcoin that is the BINANA 2026-0003 soft fork, which no public network has \
-                 activated"
+            Capability::Core(CoreCapability::Liquid) => {
+                "assets, blinded amounts and an explicit fee output need an Elements chain                  such as Liquid"
+                    .to_string()
+            }
+            Capability::Core(CoreCapability::Issuance) => {
+                "issuing an asset needs an Elements chain and a wallet that builds issuances"
                     .to_string()
             }
             Capability::Core(CoreCapability::Embed) => {
-                "a `rangeproof_embed` needs a wallet that writes the rangeproof's message, \
-                 on a chain with confidential amounts"
+                "an `embed.rangeproof` needs a wallet that writes the rangeproof's message,                  on a chain with confidential amounts"
                     .to_string()
             }
             Capability::Core(CoreCapability::Nostr) => {
-                "a `rangeproof_embed.nostr` needs a wallet that signs nostr events".to_string()
+                "a `nostr.event` needs a wallet that signs nostr events".to_string()
+            }
+            Capability::Core(CoreCapability::Simplicity) => {
+                "covenant programs need a validator that executes Simplicity tapleaves; on                  Bitcoin that is the BINANA 2026-0003 soft fork, which no public network has                  activated"
+                    .to_string()
+            }
+            Capability::Core(CoreCapability::Simplicityhl) => {
+                "programs named by SimplicityHL source need a wallet with a SimplicityHL                  compiler, on a chain that runs Simplicity"
+                    .to_string()
+            }
+            Capability::Core(CoreCapability::Sof) => {
+                "programs named by an SOF object need a wallet that links objects; this                  build does not"
+                    .to_string()
             }
             Capability::Namespaced { namespace, .. } => format!(
-                "defined by '{namespace}', not by this format; a target provides it only by \
-                 listing it as an extension"
+                "defined by '{namespace}', not by this format; a target provides it only by                  listing it as an extension"
             ),
         }
     }
@@ -497,8 +585,27 @@ impl Capabilities {
         self.0.iter()
     }
 
-    /// Members of `self` that `other` does not provide. Empty means `other` can run
+    /// This set with everything its members are built on added: `nostr` is built on
+    /// `embed`, and `embed` on `liquid`.
+    ///
+    /// For asking what an extension needs of a chain or a wallet. It is not how
+    /// `requires` is read, which lists each extension by name.
+    pub fn closure(&self) -> Capabilities {
+        let mut out = BTreeSet::new();
+        let mut todo: Vec<Capability> = self.0.iter().cloned().collect();
+        while let Some(c) = todo.pop() {
+            if out.insert(c.clone()) {
+                todo.extend(c.depends_on());
+            }
+        }
+        Capabilities(out)
+    }
+
+    /// Members of `self` that `other` does not list. Empty means `other` can run
     /// whatever needs `self`.
+    ///
+    /// Both sides are read as written. Neither is widened by what its members are built
+    /// on, so the answer needs no knowledge of any extension.
     pub fn missing_from(&self, other: &Capabilities) -> Vec<Capability> {
         self.0
             .iter()
@@ -581,19 +688,24 @@ impl Network {
     /// requirement as satisfied.
     pub fn capabilities(self, activation: &Activation) -> Capabilities {
         let mut caps = activation.extensions.clone();
+        // What an Elements chain has, and what this wallet does on one. A message goes in
+        // a rangeproof only where there is one, and a nostr event travels in that message.
+        if self.family() == ChainFamily::Elements {
+            caps.insert(Capability::LIQUID);
+            caps.insert(Capability::ISSUANCE);
+            caps.insert(Capability::EMBED);
+            caps.insert(Capability::NOSTR);
+        }
         let simplicity_live = match self.family() {
             ChainFamily::Elements => true,
             ChainFamily::Bitcoin => activation.simplicity,
         };
         if simplicity_live {
             caps.insert(Capability::SIMPLICITY);
+            // This build compiles SimplicityHL. It does not link SOF objects, so `sof` is
+            // never provided.
+            caps.insert(Capability::SIMPLICITYHL);
         }
-        // What this wallet does itself rather than the node. It signs nostr events whatever
-        // the network, but can only put a message in a rangeproof where there is one.
-        if self.family().has_confidential_amounts() {
-            caps.insert(Capability::EMBED);
-        }
-        caps.insert(Capability::NOSTR);
         caps
     }
 
@@ -796,15 +908,15 @@ impl JsonSchema for Capability {
 
         let core = serde_json::json!({
             "enum": core_names,
-            "description": "A capability defined by this format.",
+            "description": "An extension defined by this format; see extensions/<name>/README.md.",
         });
         let seg = "[a-z0-9][a-z0-9_-]*";
         let namespaced = serde_json::json!({
             "type": "string",
             "pattern": format!("^{seg}{NAMESPACE_SEP}{seg}$"),
             "description":
-                "A third-party capability, 'namespace::name'. This format does not define \
-                 its meaning; a target provides it by listing it as an extension.",
+                "A proprietary extension, 'namespace::name'. This format does not define \
+                 its meaning. Its fields are prefixed 'namespace::name.'.",
         });
 
         let mut schema = SchemaObject {

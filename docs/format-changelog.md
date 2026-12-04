@@ -7,15 +7,101 @@ the [app changelog](../CHANGELOG.md).
 
 A manifest declares the format it's written against in `manifest_version`. While the major
 version is `0`, a different minor version is a different, incompatible format. A patch
-version only adds things, so a newer reader accepts an older patch's manifests (a `0.3.1`
-reader reads `0.3.0`). Not the reverse: an older reader rejects fields it doesn't know,
+version only adds things, so a newer reader accepts an older patch's manifests (a `0.4.1`
+reader reads `0.4.0`). Not the reverse: an older reader rejects fields it doesn't know,
 rather than ignoring them. The format's
 history before `0.2.0` was not recorded.
 
-The JSON Schema for the current version is
-[`schema/txmanifest.schema.json`](../schema/txmanifest.schema.json).
+From `0.4.0` the format is a **core** plus **extensions**. This file records changes to
+the core. An extension changes without `manifest_version` moving, so each records its
+own history at the end of its specification in [`extensions/`](../extensions/README.md).
 
-## [0.3.1] - unreleased
+The JSON Schema of the core is
+[`schema/txmanifest.schema.json`](../schema/txmanifest.schema.json). The schema of the
+core and every extension together, which is the one to validate a manifest against, is
+[`schema/txmanifest.full.schema.json`](../schema/txmanifest.full.schema.json).
+
+## [0.4.0] - unreleased
+
+Not compatible with `0.3`: a `0.3` manifest is refused. `tx-manifest-wallet migrate`
+rewrites one in place. Every change below is a fixed rewrite, and the full table is in
+[decision 0004](decisions/0004-first-extensions.md).
+
+### Changed
+
+- **The format is a core plus extensions**
+  ([decision 0002](decisions/0002-extensions.md)). The core is a transaction in one coin
+  with visible amounts. Everything else belongs to an extension, listed in `requires`:
+  [`liquid`](../extensions/liquid/README.md),
+  [`issuance`](../extensions/issuance/README.md),
+  [`embed`](../extensions/embed/README.md), [`nostr`](../extensions/nostr/README.md),
+  [`simplicity`](../extensions/simplicity/README.md),
+  [`simplicityhl`](../extensions/simplicityhl/README.md) and
+  [`sof`](../extensions/sof/README.md).
+- **Every field an extension adds is prefixed with its name**: `asset` is
+  `liquid.asset`, `script` is `simplicityhl.script`. A key with no prefix is a core
+  field, and one the core doesn't define is an error.
+- **`requires` lists extensions.** A manifest uses an extension if any key, or any param
+  `type`, starts with its prefix, and every extension in use must be listed by name.
+  Listing one doesn't list another: a manifest with `issuance.` and `liquid.` fields
+  lists both. Listing an extension nothing uses is allowed; it was a warning.
+- **`simplicity` in `requires` becomes `simplicityhl`**
+  ([decision 0005](decisions/0005-simplicity-forms.md)). `simplicity` now means only
+  that a wallet can derive and spend a Simplicity covenant; `simplicityhl` means it
+  compiles one from SimplicityHL source.
+- **A Liquid manifest lists `liquid`** if it names an asset, blinds an output, declares
+  the fee as an output, or has a param of a `liquid.` type. `chain` stays, and must
+  agree: `"chain": "bitcoin"` with `liquid` listed is an error.
+- **`allow_change` is a boolean.** `true` lets a surplus in the coin come back as
+  undeclared change. `"allow_change": "any"` is now `true` with
+  `"liquid.allow_change_assets": "any"`.
+- **A compute spec names its form with a key**, not with `type`:
+  `{ "expr": "a + b" }`, `{ "wallet": "key" }`, `{ "script_hash": "{params.addr}" }`,
+  `{ "hook": {} }`, `{ "simplicityhl.tapleaf": { ... } }`,
+  `{ "simplicityhl.simf_fn": { ... } }`. The `lang` spelling of `type` is gone.
+- **An expression in a string is written in braces**
+  ([decision 0006](decisions/0006-expressions.md)): `"params.dest"` is
+  `"{params.dest}"`, and `"inputs.a.amount_sat - fee"` is
+  `"{inputs.a.amount_sat - fee}"`. A string with no brace is literal text in every
+  field, whatever it looks like, and a brace anywhere but around a whole expression is
+  an error. The rule is in [`expressions.md`](expressions.md#where-expressions-appear).
+  A SimplicityHL witness's `value` is a template, as an `intent` is:
+  `"Right({instance.DEBT})"`.
+- **`description` is `$description`**
+  ([decision 0003](decisions/0003-annotations-and-manifest-id.md)).
+- **The manifest id is computed differently**, so every manifest's id changes:
+  - every key starting with `$`, at any depth, is left out, where three named keys were;
+  - the canonical form is RFC 8785: keys sorted by UTF-16 code units and numbers written
+    as ECMAScript writes them. An integer beyond ±(2^53 − 1) is refused, not rounded;
+  - the id's domain tag is `txmanifest/id/v2`.
+
+### Added
+
+- **Annotations.** A key starting with `$` is not part of the manifest id, needs no
+  entry in `requires`, and is removed before a wallet builds or displays anything.
+  `$comment` and `$schema` were already this; now any tool or extension may add its own
+  under its id, such as `$acme::registry.icon`.
+- **Proprietary extensions can add fields.** An extension written `namespace::name` adds
+  fields prefixed with that id, `acme::memo.text`, wherever an extension's field may go.
+- **Everything that was to be `0.3.1`** and belongs to the core: `lock_time` on actions.
+  Program pinning is part of `simplicityhl`; `rangeproof_embed` is the `embed` and
+  `nostr` extensions.
+
+### Removed
+
+- `asset`, `confidential`, `blinding`, `issuance`, `script`, `witnesses`, `programs`,
+  `simplicity_hl`, the `fee` destination type, and the `tapleaf` and `simf_fn` compute
+  types, as core fields. Each is an extension's field now.
+- `type` inside a script. The key `simplicityhl.script` says what it is.
+- `kind` inside an issuance. The key says which: `issuance.new` or `issuance.reissue`.
+
+## [0.3.1] - never released
+
+Its additions ship in `0.4.0`. Program pinning and `lock_time` are as described here,
+under their `0.4.0` names. `rangeproof_embed` and the `embed` and `nostr` capabilities,
+which were also to be in `0.3.1`, never shipped as core fields: they are the
+[`embed`](../extensions/embed/README.md) and [`nostr`](../extensions/nostr/README.md)
+extensions.
 
 Additive, with one tightened rule (below): a `0.3.0` manifest is a valid `0.3.1` manifest
 unless it uses a Simplicity program without declaring `simplicity`.
@@ -46,21 +132,6 @@ unless it uses a Simplicity program without declaring `simplicity`.
   consensus tells them apart by size. A lock time is ignored when every input is final,
   so each input that gives no `sequence` gets `0xfffffffe`. Without `lock_time`,
   `nLockTime` is zero.
-- **`rangeproof_embed`** on an output: a message carried inside a confidential output's
-  value rangeproof. It is a string, `{ "message": <text> }`, `{ "data": <parts> }` in the
-  dialect of an OP_RETURN `data` field, or `{ "nostr": { kind, content, tags, created_at,
-  sign_with } }` for an event the wallet signs when it builds the transaction. `kind` is
-  1 (the default) or 30023. `sign_with` is `"wallet"` (the default) or a NIP-06 path,
-  `m/44h/1237h/<account>h/0/0`; no other key may sign. At most 3125 bytes, of which a
-  nostr event's id, pubkey and signature take at least 333. It is valid only on an output that will be confidential: not on a change,
-  OP_RETURN, burn, fee or `script_hash` destination, nor with `"confidential": false`,
-  nor on a chain without confidential amounts. Text is literal unless the whole string
-  is a reference (`params.X`, `instance.X`, `inputs.<id>.<field>`), which must resolve.
-- **The `embed` and `nostr` capabilities.** A manifest with a
-  `rangeproof_embed` must declare `"requires": ["embed"]`, and one with a
-  `rangeproof_embed.nostr` must also declare `"nostr"`. Both are inferred and checked as
-  `simplicity` is, so a wallet that can't write a rangeproof's message, or doesn't sign
-  nostr events, can refuse the manifest up front.
 
 ### Rules
 

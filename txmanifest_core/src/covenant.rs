@@ -2238,8 +2238,8 @@ mod tests {
     #[test]
     fn unstable_features_gate_a_program_that_uses_enums() {
         let manifest = crate::manifest::Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "unstable_features": ["enums"] } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "unstable_features": ["enums"] } }"#,
         )
         .expect("manifest should parse");
         let simf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

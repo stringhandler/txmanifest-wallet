@@ -1,6 +1,7 @@
 # 0006: Expressions are a small profile of CEL, in the core
 
-- **Status:** accepted. The engine has not been switched to it yet.
+- **Status:** accepted. The engine reads the braces of point 8, but has not been switched
+  to the profile inside them.
 - **Date:** 2026-12-14
 - **Revised:** 2026-12-15. Points 7 and 8: an expression in a string is written in braces.
 
@@ -86,15 +87,15 @@ and nothing else.
 ## Consequences
 
 - **Every expression gains braces.** `"params.dest"` becomes `"{params.dest}"`. The
-  reference wallet will require them and `migrate` will add them. This rides on format
-  `0.4.0`, which is unreleased.
+  reference wallet requires them and `migrate` adds them. This rides on format `0.4.0`,
+  which is unreleased.
 - **Every manifest with arithmetic or a bare name is rewritten again** when the engine
   is switched. `10000` becomes `10000u`, `funding.amount_sat` becomes
   `inputs.funding.amount_sat`, `$params.X` becomes `params.X`. Each is a fixed rewrite
   that `migrate` will make.
 - **A name written without braces is text.** Nothing refuses `"params.dest"` as a
-  destination until it fails to be an address. The reference wallet's `validate` will
-  warn about one.
+  destination until it fails to be an address. The reference wallet's `validate` warns
+  about one.
 - **Text with a brace in it needs `{ "literal": ... }`.** That is the only way to write
   it.
 - **`amount * rate / 10000u` fails where `amount * rate` exceeds 64 bits**, even when

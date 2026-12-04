@@ -60,26 +60,38 @@ lending protocol that interoperates with the reference implementation. Each one 
 
 A manifest declares:
 
-- **`chain`** and **`requires`** — the ledger it targets and what the wallet must
-  support (e.g. `"simplicity"`).
+- **`chain`** and **`requires`** — the ledger it targets and the
+  [extensions](extensions/README.md) a wallet must implement to run it (e.g. `"liquid"`,
+  `"simplicityhl"`). A manifest that lists none is a plain payment any wallet can build.
 - **`utxo_types`** — covenant output types, each pointing at a `.simf` program.
 - **`actions`** — the operations a user performs, each with `params`, `inputs` and
   `outputs`.
 
-The full format is defined by the JSON Schema in
-[`schema/txmanifest.schema.json`](schema/txmanifest.schema.json); point your editor at it
-with `"$schema"` for completion and inline errors. `manifest_version` is `"0.3.1"`; `"0.3.0"` manifests still load.
+The format is a small core plus extensions. Every field an extension adds carries its
+name as a prefix (`liquid.asset`, `simplicityhl.script`), and each extension has its own
+specification, schema and example manifests under [`extensions/`](extensions/README.md).
+The core is defined by [`schema/txmanifest.schema.json`](schema/txmanifest.schema.json).
+To check a whole manifest, point your editor at
+[`schema/txmanifest.full.schema.json`](schema/txmanifest.full.schema.json) with
+`"$schema"`: it covers the core and every extension in this repository.
+
+A value a manifest computes is a string in braces, `"{params.dest}"` or
+`"{funding.amount_sat - fee}"`. A string with no braces is literal text. The
+rule and the language are in [`docs/expressions.md`](docs/expressions.md).
+
+`manifest_version` is `"0.4.0"`. A `0.3` manifest is a different format and is refused;
+`tx-manifest-wallet migrate` rewrites one in place.
 [`examples/p2pk`](examples/p2pk/txmanifest.json) is the smallest complete manifest.
 
 Each program is **pinned** by a hash of its file and a SimplicityHL version requirement,
 so a manifest identifies exactly the programs it runs. `tx-manifest-wallet pin` writes the
-hashes after you edit a `.simf`; set the version with `"simplicity_hl": { "version":
-"0.7.1" }`. Unpinned manifests, including ones whose programs changed since they were
+hashes after you edit a `.simf`; set the version with `"simplicityhl.compiler": {
+"version": "0.7.1" }`. Unpinned manifests, including ones whose programs changed since they were
 pinned, are refused by `run` unless you pass `--allow-unpinned` or `--debug`.
 
 Check a manifest with `validate` (structure and programs; `--strict` before publishing)
-and `capabilities` (what a wallet needs to run it; `--supports` turns it into a CI check
-for other wallet implementations).
+and `capabilities` (which extensions a wallet needs to run it; `--supports` turns it into
+a CI check for other wallet implementations).
 
 Terms and design decisions are recorded in [`docs/`](docs).
 
@@ -90,7 +102,8 @@ Terms and design decisions are recorded in [`docs/`](docs).
 | `run <manifest> <action>` | Run an action: resolve inputs, build, sign, broadcast. |
 | `validate <manifest>` | Check a manifest and its programs without touching the network. |
 | `pin <manifest>` | Write each program's current hash into the manifest. |
-| `capabilities <manifest>` | Report what a wallet must support to run a manifest. |
+| `migrate <manifest>` | Rewrite a format `0.3` manifest as `0.4.0`, in place. |
+| `capabilities <manifest>` | Report which extensions a wallet must implement to run a manifest. |
 | `describe <manifest>` | Browse a manifest's actions interactively. |
 | `prepare <manifest> <action>` | Split wallet funds so an action has the UTXOs it needs (Liquid). |
 | `create-wallet` | Create a wallet file. |

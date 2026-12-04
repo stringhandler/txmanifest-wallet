@@ -4,8 +4,8 @@
 //! The parts that need no wallet live in `txmanifest-core` and are re-exported here.
 
 pub use txmanifest_core::{
-    canonical, chain, context, covenant, eval, instance, manifest, params, programs, schema, state,
-    validate,
+    canonical, chain, context, covenant, eval, instance, manifest, migrate, params, programs,
+    schema, state, validate,
 };
 
 pub mod assembly;

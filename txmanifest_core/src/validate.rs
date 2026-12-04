@@ -152,7 +152,7 @@ fn check_hook(report: &mut Report, loc: &str, hook: &crate::manifest::HookBlock,
                     &tloc,
                     format!(
                         "sets 'params.{name}', but this action declares no param '{name}' — \
-                         add it with {{\"type\": …, \"compute\": {{\"type\": \"hook\"}}}}"
+                         add it with {{\"type\": …, \"compute\": {{\"hook\": {{}}}}}}"
                     ),
                 );
             }
@@ -168,7 +168,7 @@ fn check_hook(report: &mut Report, loc: &str, hook: &crate::manifest::HookBlock,
             ),
             ParamCompute::Hook {} => report.error(
                 tloc,
-                "`{\"type\": \"hook\"}` declares that a hook SUPPLIES a param; it is not a value a hook can set. Put it on the param declaration and give the hook a real expression",
+                "`{\"hook\": {}}` declares that a hook SUPPLIES a param; it is not a value a hook can set. Put it on the param declaration and give the hook a real expression",
             ),
             ParamCompute::Tapleaf { .. }
             | ParamCompute::SimfFn { .. }
@@ -258,7 +258,19 @@ pub fn validate(manifest: &Manifest) -> Report {
             action,
             *in_template,
         );
-        check_ui(&mut report, loc, action, field_types);
+        check_ui(&mut report, loc, action, field_types, *in_template);
+        check_written_values(&mut report, loc, action);
+    }
+
+    // A name written without braces is text, and almost never meant as text.
+    for (location, text) in &manifest.unbraced {
+        report.warn(
+            location.clone(),
+            format!(
+                "'{text}' has no braces, so it is the text '{text}' and is not evaluated. \
+                 An expression is written \"{{{text}}}\""
+            ),
+        );
     }
 
     // --- Unreferenced UTXO types -----------------------------------------
@@ -274,6 +286,83 @@ pub fn validate(manifest: &Manifest) -> Report {
     check_program_refs(&mut report, manifest);
 
     report
+}
+
+/// Check the strings of one action that can be judged without running it: a field that
+/// holds an integer takes digits or an expression in braces, and a param's `compute` is
+/// something to compute.
+///
+/// The engine refuses the same things when it evaluates them. Saying so here means a
+/// forgotten pair of braces is found by `validate` and not halfway through a run.
+fn check_written_values(report: &mut Report, loc: &str, action: &Action) {
+    let mut integer = |at: String, value: Option<&serde_json::Value>| {
+        let Some(text) = value.and_then(|v| v.as_str()) else {
+            return;
+        };
+        if let Ok(crate::eval::Written::Literal(text)) = crate::eval::written(text) {
+            if text.parse::<u64>().is_err() {
+                report.error(
+                    at,
+                    format!(
+                        "'{text}' is not a whole number. An expression is written in braces: \
+                         \"{{{text}}}\""
+                    ),
+                );
+            }
+        }
+    };
+    let amount = |at: String,
+                  value: Option<&serde_json::Value>,
+                  integer: &mut dyn FnMut(String, Option<&serde_json::Value>)| {
+        integer(at.clone(), value);
+        for key in ["min_amount", "value"] {
+            integer(format!("{at}.{key}"), value.and_then(|v| v.get(key)));
+        }
+    };
+    for input in action.inputs.iter().flatten() {
+        let at = format!("{loc}.inputs.{}", input.id);
+        amount(
+            format!("{at}.amount_sat"),
+            input.amount_sat.as_ref(),
+            &mut integer,
+        );
+        integer(format!("{at}.sequence"), input.sequence.as_ref());
+        for key in ["relative_blocks", "relative_seconds"] {
+            integer(
+                format!("{at}.sequence.{key}"),
+                input.sequence.as_ref().and_then(|s| s.get(key)),
+            );
+        }
+    }
+    for output in action.outputs.iter().flatten() {
+        let at = format!("{loc}.outputs.{}", output.id);
+        amount(
+            format!("{at}.amount_sat"),
+            output.amount_sat.as_ref(),
+            &mut integer,
+        );
+    }
+    match &action.lock_time {
+        Some(crate::manifest::LockTime::Height(v)) => {
+            integer(format!("{loc}.lock_time.height"), Some(v))
+        }
+        Some(crate::manifest::LockTime::Time(v)) => {
+            integer(format!("{loc}.lock_time.time"), Some(v))
+        }
+        None => {}
+    }
+
+    for (name, def) in action.params.iter().flatten() {
+        if let Some(literal) = def.compute.as_ref().and_then(|c| c.as_literal()) {
+            report.error(
+                format!("{loc}.params.{name}.compute"),
+                format!(
+                    "'{literal}' is not something to compute. An expression is written in \
+                     braces: \"{{{literal}}}\". A fixed value is a `default`"
+                ),
+            );
+        }
+    }
 }
 
 /// Program references and their pins, as far as they can be judged without reading the
@@ -380,7 +469,7 @@ fn validate_programs_with(
                         location,
                         format!(
                             "unpinned: {} has no compiler-version requirement; set \
-                             \"simplicity_hl_version\", \"simplicity_hl.version\", or a simc \
+                             \"simplicity_hl_version\", \"simplicityhl.compiler.version\", or a simc \
                              directive in the file",
                             pin.source
                         ),
@@ -409,9 +498,6 @@ fn validate_programs_with(
 
     for (name, ut) in utxo_types {
         let Some(script) = &ut.script else { continue };
-        if script.type_ != "simplicity" {
-            continue;
-        }
         let source = match (&script.program, &script.source) {
             (Some(program), _) => manifest
                 .programs
@@ -421,8 +507,8 @@ fn validate_programs_with(
             (None, Some(source)) => Some(source),
             (None, None) => {
                 report.error(
-                    format!("utxo_types.{name}.script"),
-                    "a simplicity script needs a \"source\" path to its .simf file, or a \
+                    format!("utxo_types.{name}.simplicityhl.script"),
+                    "a simplicityhl.script needs a \"source\" path to its .simf file, or a \
                      \"program\" naming one",
                 );
                 continue;
@@ -447,7 +533,7 @@ fn validate_programs_with(
                 by_type.insert(name, types);
             }
             Err(e) => report.error(
-                format!("utxo_types.{name}.script"),
+                format!("utxo_types.{name}.simplicityhl.script"),
                 format!("cannot read witnesses from '{}': {e}", path.display()),
             ),
         }
@@ -635,10 +721,10 @@ fn check_action(
         report.error(
             loc,
             "nowhere for an L-BTC surplus to go: no output declares \"destination\": \
-             \"change\", \"allow_change\" is \"none\", and no amount_sat is sized with the \
+             \"change\", \"allow_change\" is false, and no amount_sat is sized with the \
              `fee` keyword. The inputs would then have to equal the outputs plus a fee that \
              is only known once the transaction is built, so the build stops rather than \
-             handing the difference to a miner. Set \"allow_change\": \"lbtc_only\" (what a \
+             handing the difference to a miner. Set \"allow_change\": true (what a \
              wallet-funded action usually wants), declare a change output, or size an output \
              with `fee`.",
         );
@@ -665,7 +751,7 @@ fn check_action(
     }
 
     // The converse of the check inside `check_hook`: a param that declares
-    // `compute: {"type": "hook"}` is promising that some hook fills it. If none does, the
+    // `compute: {"hook": {}}` is promising that some hook fills it. If none does, the
     // param is simply never set — and because it is also never prompted, the run reaches
     // PSET build with a hole in it rather than asking the user for anything.
     let hook_targets: BTreeSet<&str> = [&action.on_pre_broadcast, &action.on_post_broadcast]
@@ -687,7 +773,7 @@ fn check_action(
         {
             report.error(
                 format!("{loc}.params.{name}"),
-                "declares compute {\"type\": \"hook\"} but no hook in this action sets \
+                "declares compute {\"hook\": {}} but no hook in this action sets \
                  'params.{name}' — it would never be given a value, and it is not prompted for either"
                     .replace("{name}", name),
             );
@@ -799,16 +885,20 @@ fn split_template(template: &str) -> (String, Vec<String>) {
     (literal, tokens)
 }
 
-/// Check one action's `ui` metadata: label lengths, the rendered-width budget, and
-/// that every asset-typed reference is tagged `:symbol`.
+/// Check one action's `ui` metadata: label lengths, the rendered-width budget, that
+/// every asset-typed reference is tagged `:symbol`, and that each expression in the
+/// `intent` reads names the action has.
 ///
 /// `field_types` maps a reference name (template field or action param) to its
-/// declared manifest type, so `{instance.X}` can be classified.
+/// declared manifest type, so `{instance.X}` can be classified. `in_template` says
+/// whether those include the fields of a contract template: an action outside one reads
+/// `instance.X` from an instance file this manifest does not describe.
 fn check_ui(
     report: &mut Report,
     loc: &str,
     action: &Action,
     field_types: &std::collections::BTreeMap<String, String>,
+    in_template: bool,
 ) {
     // -- per-leg labels ---------------------------------------------------
     let mut check_label = |leg_loc: String, label: Option<&str>| {
@@ -845,6 +935,28 @@ fn check_ui(
             Some((r, m)) => (r.trim(), Some(m.trim())),
             None => (token.trim(), None),
         };
+        // What stands in the braces is an expression, as it is in a value. A name in it
+        // that nothing declares would be shown to the signer as the raw `{...}`.
+        for name in reference.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        {
+            let missing = if let Some(param) = name.strip_prefix("params.") {
+                (!action.params.iter().flatten().any(|(n, _)| n == param))
+                    .then(|| format!("this action declares no param '{param}'"))
+            } else if let Some(field) = name.strip_prefix("instance.") {
+                (in_template && !field_types.contains_key(field))
+                    .then(|| format!("the contract template declares no field '{field}'"))
+            } else if let Some(rest) = name.strip_prefix("inputs.") {
+                let id = rest.split('.').next().unwrap_or(rest);
+                (!action.inputs.iter().flatten().any(|i| i.id == id))
+                    .then(|| format!("this action has no input '{id}'"))
+            } else {
+                None
+            };
+            if let Some(why) = missing {
+                report.error(&uloc, format!("'{{{token}}}' reads '{name}', but {why}"));
+            }
+        }
+
         // `instance.X` / `params.X` → X; a bare name stays as-is.
         let key = reference.rsplit('.').next().unwrap_or(reference);
         let declared = field_types.get(key).map(String::as_str);
@@ -1118,7 +1230,7 @@ fn check_rangeproof_embed(
 ) {
     use crate::manifest::RangeproofEmbed;
 
-    let loc = format!("{loc}.rangeproof_embed");
+    let loc = format!("{loc}.embed.rangeproof");
 
     if let Some(kind) = output.never_blinded() {
         report.error(
@@ -1128,7 +1240,7 @@ fn check_rangeproof_embed(
     } else if output.confidential == Some(false) {
         report.error(
             loc.clone(),
-            "output sets \"confidential\": false, so it has no rangeproof to carry a message",
+            "output sets \"liquid.confidential\": false, so it has no rangeproof to carry a message",
         );
     }
 
@@ -1152,7 +1264,7 @@ fn check_rangeproof_embed(
 
             if NostrEmbed::kind_name(nostr.kind()).is_none() {
                 report.error(
-                    format!("{loc}.nostr.kind"),
+                    format!("{loc}.nostr.event.kind"),
                     format!(
                         "kind {} may not be signed from a manifest; allowed: {}",
                         nostr.kind(),
@@ -1170,7 +1282,7 @@ fn check_rangeproof_embed(
                     && !crate::eval::is_reference(spec)
                 {
                     report.error(
-                        format!("{loc}.nostr.sign_with"),
+                        format!("{loc}.nostr.event.sign_with"),
                         format!(
                             "unknown signing key '{spec}'; expected \"wallet\", a NIP-06 path \
                              (m/44h/1237h/<account>h/0/0), or a reference resolving to one"
@@ -1182,7 +1294,7 @@ fn check_rangeproof_embed(
             let room = crate::rangeproof::MAX_PAYLOAD - crate::rangeproof::NOSTR_ENVELOPE_MIN;
             if nostr.content.len() > room && !crate::eval::is_reference(&nostr.content) {
                 report.error(
-                    format!("{loc}.nostr.content"),
+                    format!("{loc}.nostr.event.content"),
                     format!(
                         "content is {} bytes; at most {room} fit once the event's id, pubkey \
                          and signature are added",
@@ -1255,48 +1367,66 @@ fn check_destination(
 
 /// Cross-check `requires` against what the manifest uses, and the manifest against its chain.
 ///
-/// Two independent checks, because they fail for different reasons and need different
-/// fixes:
+/// Three checks, because they fail for different reasons and need different fixes:
 ///
-/// 1. **`requires` vs. contents** — a covenant manifest that does not declare
-///    `simplicity`. An error: `requires` is what a target gets checked against before a
-///    build, so a gap here means the check passes and the broadcast fails. The reverse —
-///    declaring what nothing uses — is a warning only, because inference reads field
-///    presence rather than semantics and must not block a run on its own guess.
-/// 2. **Contents vs. `chain`** — an issuance input on a Bitcoin manifest. An error, and
-///    not expressible through `requires` at all: `chain: "bitcoin"` already says there is
-///    no issuance, so there is nothing an author could add to `requires` to make it work.
-///    The fix is to change the manifest or change the chain.
-///
-/// Namespaced capabilities are checked in neither direction. This crate cannot know what
-/// `custom::my-feature` means, so it will not claim the manifest needs it, and will not
-/// claim it does not.
+/// 1. **`requires` vs. contents** — a manifest with a `liquid.asset` that does not list
+///    `liquid` by name. Listing `issuance`, which is built on `liquid`, does not count:
+///    `requires` is read as written, so that this check needs no knowledge of any
+///    extension. An error: `requires` is what a target gets checked against before a
+///    build, so a gap here means the check passes and the build fails. Use is read off the keys alone
+///    ([`Manifest::inferred_capabilities`]), so this holds for a proprietary extension's
+///    fields as well. The reverse — listing what nothing uses — is allowed: an extension
+///    may change how a wallet behaves without adding a field.
+/// 2. **`requires` vs. `chain`** — `liquid` on a Bitcoin manifest. The two say opposite
+///    things about one fact, so the fix is to change one of them.
+/// 3. **Contents vs. `chain`** — an issuance input on a Bitcoin manifest, located.
 fn check_capabilities(report: &mut Report, manifest: &Manifest) {
-    let family = manifest.chain_family();
-    let declared = &manifest.requires;
-    let inferred = manifest.inferred_capabilities();
+    use crate::chain::{Capability, ChainFamily};
 
-    for used in inferred.iter() {
-        if !declared.contains(used) {
+    let family = manifest.chain_family();
+    let listed = &manifest.requires;
+    let used = manifest.inferred_capabilities();
+    // What an extension needs of the chain is a fact about the extension, which this
+    // build knows: `issuance` is built on `liquid`, so it needs an Elements chain.
+    let needs_elements = |ext: &Capability| {
+        crate::chain::Capabilities::from_iter([ext.clone()])
+            .closure()
+            .contains(&Capability::LIQUID)
+    };
+
+    for ext in used.iter() {
+        if family == ChainFamily::Bitcoin && needs_elements(ext) {
             report.error(
                 "requires",
                 format!(
-                    "manifest uses '{used}' but does not declare it; add \"{used}\" to `requires`"
+                    "manifest uses the '{ext}' extension, which needs an Elements chain, but \
+                     its chain is '{family}'; remove its `{ext}.` fields or change `chain`"
+                ),
+            );
+        } else if !listed.contains(ext) {
+            report.error(
+                "requires",
+                format!(
+                    "manifest uses the '{ext}' extension but does not list it; add \"{ext}\" \
+                     to `requires`"
                 ),
             );
         }
     }
 
-    for extra in declared.iter() {
-        // Only core capabilities can be judged unused — a namespaced one is satisfied by
-        // machinery this crate has never seen, so silence is the only honest answer.
-        if !extra.is_core() || inferred.contains(extra) {
-            continue;
+    if family == ChainFamily::Bitcoin {
+        for ext in manifest.requires.iter().filter(|e| needs_elements(e)) {
+            if used.contains(ext) {
+                continue; // reported above
+            }
+            report.error(
+                "requires",
+                format!(
+                    "`requires` lists '{ext}', which needs an Elements chain, but `chain` is \
+                     '{family}'"
+                ),
+            );
         }
-        report.warn(
-            "requires",
-            format!("declares '{extra}' but nothing in this manifest appears to use it"),
-        );
     }
 
     for m in manifest.chain_mismatches() {
@@ -1319,8 +1449,11 @@ pub fn amount_uses_fee_keyword(v: &serde_json::Value) -> bool {
         serde_json::Value::Object(m) => m.get("value").and_then(|x| x.as_str()).unwrap_or(""),
         _ => "",
     };
-    s.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|tok| tok == "fee")
+    // Only an expression reads the fee: without braces `fee` is a word.
+    crate::eval::expression_in(s).is_some_and(|expr| {
+        expr.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|tok| tok == "fee")
+    })
 }
 
 #[cfg(test)]
@@ -1331,10 +1464,10 @@ mod tests {
     /// Build a minimal manifest with the given `chain`/`requires` and one covenant type.
     fn caps_manifest(chain: &str, requires: &str, extra_out: &str) -> Manifest {
         Manifest::from_json_str(&format!(
-            r#"{{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{{ "manifest_version": "0.4.0", "protocol": "t",
                   "chain": "{chain}", "requires": {requires},
-                  "utxo_types": {{ "v": {{ "description": "d",
-                    "script": {{ "type": "simplicity", "source": "./x.simf" }} }} }},
+                  "utxo_types": {{ "v": {{ "$description": "d",
+                    "simplicityhl.script": {{ "source": "./x.simf" }} }} }},
                   "actions": {{ "A": {{ "outputs": [ {{ "id": "o0", "amount_sat": "1",
                     "destination": {{ "utxo_type": "v" }}{extra_out} }} ] }} }} }}"#
         ))
@@ -1351,35 +1484,44 @@ mod tests {
     }
 
     #[test]
-    fn a_covenant_manifest_must_declare_simplicity() {
+    fn a_covenant_manifest_must_list_simplicityhl() {
         let report = validate(&caps_manifest("elements", r#"[]"#, ""));
-        assert!(!report.is_ok(), "undeclared capability must be an error");
+        assert!(!report.is_ok(), "an unlisted extension must be an error");
         assert!(
-            messages(&report).contains("uses 'simplicity' but does not declare it"),
+            messages(&report).contains("uses the 'simplicityhl' extension but does not list it"),
             "{}",
             messages(&report)
         );
 
-        let report = validate(&caps_manifest("elements", r#"["simplicity"]"#, ""));
+        let report = validate(&caps_manifest("elements", r#"["simplicityhl"]"#, ""));
         assert!(report.is_ok(), "{:?}", report.issues);
+
+        // What `simplicity` meant before is `simplicityhl` now: `simplicity` alone says a
+        // wallet can spend a covenant, not that it can compile one from source.
+        let report = validate(&caps_manifest("elements", r#"["simplicity"]"#, ""));
+        assert!(
+            messages(&report).contains("'simplicityhl' extension but does not list it"),
+            "{}",
+            messages(&report)
+        );
     }
 
     /// The compiler is needed for a computed tapleaf hash as much as for a covenant output,
-    /// so a manifest with no covenant `utxo_types` still requires `simplicity` when it
+    /// so a manifest with no covenant `utxo_types` still uses `simplicityhl` when it
     /// computes one. Otherwise a wallet without a compiler would accept the manifest and
     /// fail partway through a run.
     #[test]
-    fn a_computed_program_reference_requires_simplicity() {
+    fn a_computed_program_reference_uses_simplicityhl() {
         for compute in [
-            r#"{ "type": "tapleaf", "simf": "./x.simf" }"#,
-            r#"{ "type": "simf_fn", "simf": "./x.simf" }"#,
-            r#"{ "type": "tapleaf", "program": "x" }"#,
+            r#"{ "simplicityhl.tapleaf": { "simf": "./x.simf" } }"#,
+            r#"{ "simplicityhl.simf_fn": { "simf": "./x.simf" } }"#,
+            r#"{ "simplicityhl.tapleaf": { "program": "x" } }"#,
         ] {
             let manifest = |requires: &str| {
                 Manifest::from_json_str(&format!(
-                    r#"{{ "manifest_version": "0.3.1", "protocol": "t", "chain": "elements",
+                    r#"{{ "manifest_version": "0.4.0", "protocol": "t", "chain": "elements",
                           "requires": {requires},
-                          "programs": {{ "x": {{ "source": "./x.simf" }} }},
+                          "simplicityhl.programs": {{ "x": {{ "source": "./x.simf" }} }},
                           "actions": {{ "A": {{ "params": {{ "H": {{ "type": "u256",
                             "compute": {compute} }} }} }} }} }}"#
                 ))
@@ -1387,36 +1529,36 @@ mod tests {
             };
             let report = validate(&manifest("[]"));
             assert!(
-                messages(&report).contains("uses 'simplicity' but does not declare it"),
+                messages(&report).contains("'simplicityhl' extension but does not list it"),
                 "{compute}: {}",
                 messages(&report)
             );
-            let report = validate(&manifest(r#"["simplicity"]"#));
+            let report = validate(&manifest(r#"["simplicityhl"]"#));
             assert!(
-                !messages(&report).contains("does not declare it"),
+                !messages(&report).contains("does not list it"),
                 "{compute}: {}",
                 messages(&report)
             );
         }
     }
 
-    /// Simplicity is legal to *declare* on Bitcoin — it is a specified soft fork, and
+    /// Simplicity is legal to *list* on Bitcoin — it is a specified soft fork, and
     /// whether a given node honours it is settled by the target, not by `validate`.
     #[test]
-    fn declaring_simplicity_on_bitcoin_is_not_a_static_error() {
-        let report = validate(&caps_manifest("bitcoin", r#"["simplicity"]"#, ""));
+    fn listing_simplicityhl_on_bitcoin_is_not_a_static_error() {
+        let report = validate(&caps_manifest("bitcoin", r#"["simplicityhl"]"#, ""));
         assert!(report.is_ok(), "{:?}", report.issues);
     }
 
-    /// The check that replaced the `multi-asset` capability. It reads `chain` directly, so
-    /// there is nothing the author could add to `requires` to satisfy it — and the finding
-    /// points at the field, not at the manifest.
+    /// A `liquid.` field on a Bitcoin manifest. Nothing the author could add to `requires`
+    /// would satisfy it, so the finding says to change the fields or the chain — and the
+    /// located finding still points at the field.
     #[test]
-    fn a_non_policy_asset_on_bitcoin_is_flagged_at_the_field() {
+    fn a_liquid_field_on_bitcoin_is_flagged_and_not_fixed_by_requires() {
         let report = validate(&caps_manifest(
             "bitcoin",
-            r#"["simplicity"]"#,
-            r#", "asset": "38fca2d939696061a8f76d4e6b5eecd54e3b4221c846f24a6b279e79952850a5""#,
+            r#"["simplicityhl"]"#,
+            r#", "liquid.asset": "38fca2d939696061a8f76d4e6b5eecd54e3b4221c846f24a6b279e79952850a5""#,
         ));
         assert!(!report.is_ok());
         let issue = report
@@ -1424,7 +1566,7 @@ mod tests {
             .iter()
             .find(|i| i.message.contains("native assets"))
             .expect("asset mismatch must be reported");
-        assert_eq!(issue.location, "actions.A.outputs.o0.asset");
+        assert_eq!(issue.location, "actions.A.outputs.o0.liquid.asset");
         assert!(
             issue
                 .message
@@ -1432,7 +1574,13 @@ mod tests {
             "{}",
             issue.message
         );
-        // Nothing suggests adding a capability, because no capability would help.
+        assert!(
+            messages(&report)
+                .contains("uses the 'liquid' extension, which needs an Elements chain"),
+            "{}",
+            messages(&report)
+        );
+        // Nothing suggests adding an extension, because no extension would help.
         assert!(
             !messages(&report).contains("to `requires`"),
             "{}",
@@ -1440,42 +1588,64 @@ mod tests {
         );
     }
 
-    /// Naming the policy asset is single-asset behaviour and stays clean on Bitcoin — this
-    /// is how the portable examples in this repo are written.
+    /// A Bitcoin manifest has one coin and no word for it. Naming the policy asset used to
+    /// be tolerated there; it is a `liquid.` field now, and a Bitcoin manifest has none.
     #[test]
-    fn naming_the_policy_asset_is_fine_on_bitcoin() {
+    fn naming_the_policy_asset_on_bitcoin_is_a_liquid_field_like_any_other() {
         let report = validate(&caps_manifest(
             "bitcoin",
-            r#"["simplicity"]"#,
-            r#", "asset": "lbtc""#,
+            r#"["simplicityhl"]"#,
+            r#", "liquid.asset": "lbtc""#,
         ));
-        assert!(report.is_ok(), "{:?}", report.issues);
+        assert!(
+            messages(&report)
+                .contains("uses the 'liquid' extension, which needs an Elements chain"),
+            "{}",
+            messages(&report)
+        );
+    }
+
+    /// `chain` and `requires` must not say opposite things about one fact.
+    #[test]
+    fn listing_liquid_on_a_bitcoin_manifest_is_an_error() {
+        for requires in [r#"["liquid"]"#, r#"["nostr"]"#, r#"["issuance"]"#] {
+            let m = Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
+                     "requires": {requires},
+                     "actions": {{ "Pay": {{ "outputs": [ {{ "id": "o0", "amount_sat": "1000",
+                       "destination": "wallet" }} ] }} }} }}"#
+            ))
+            .expect("manifest should parse");
+            let msg = messages(&validate(&m));
+            assert!(msg.contains("needs an Elements chain"), "{requires}: {msg}");
+        }
     }
 
     #[test]
     fn issuance_and_blinding_on_bitcoin_are_flagged() {
         let m = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "chain": "bitcoin",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
                  "requires": [],
                  "actions": { "A": { "inputs": [ { "id": "i0", "utxo_source": "wallet",
-                   "issuance": { "kind": "new", "asset_amount_sat": "1",
+                   "issuance.new": { "asset_amount_sat": "1",
                                  "inflation_amount_sat": "0" } } ],
                    "outputs": [ { "id": "o0", "amount_sat": "1", "destination": "wallet",
-                                  "confidential": true } ] } } }"#,
+                                  "liquid.confidential": true } ] } } }"#,
         )
         .expect("manifest should parse");
         let report = validate(&m);
         let msg = messages(&report);
         assert!(msg.contains("has no asset issuance"), "{msg}");
         assert!(msg.contains("has no confidential amounts"), "{msg}");
-        // ...and all of it is clean on Elements, with no `requires` entries needed.
+        // ...and all of it is clean on Elements, once each extension is listed.
         let elements = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "chain": "liquid",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "liquid",
+                 "requires": ["issuance", "liquid"],
                  "actions": { "A": { "inputs": [ { "id": "i0", "utxo_source": "wallet",
-                   "issuance": { "kind": "new", "asset_amount_sat": "1",
+                   "issuance.new": { "asset_amount_sat": "1",
                                  "inflation_amount_sat": "0" } } ],
                    "outputs": [ { "id": "o0", "amount_sat": "1", "destination": "wallet",
-                                  "confidential": true } ] } } }"#,
+                                  "liquid.confidential": true } ] } } }"#,
         )
         .expect("manifest should parse");
         assert!(
@@ -1483,39 +1653,94 @@ mod tests {
             "{:?}",
             elements.chain_mismatches()
         );
+        assert!(
+            !messages(&validate(&elements)).contains("does not list it"),
+            "{}",
+            messages(&validate(&elements))
+        );
     }
 
+    /// `requires` is read as written. `issuance` is built on `liquid` and `nostr` on
+    /// `embed`, but listing one does not list the other: each extension whose fields a
+    /// manifest has is listed by name, so the check needs no knowledge of any extension.
     #[test]
-    fn declaring_more_than_you_use_is_only_a_warning() {
-        // No covenant types, but `simplicity` declared.
+    fn listing_an_extension_does_not_list_what_it_is_built_on() {
+        let not_listed = |requires: &str| -> Vec<String> {
+            let m = Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": {requires},
+                     "actions": {{ "A": {{
+                       "inputs": [ {{ "id": "i0", "utxo_source": "wallet",
+                         "issuance.new": {{ "asset_amount_sat": "1" }} }} ],
+                       "outputs": [ {{ "id": "o0", "amount_sat": "1", "destination": "wallet",
+                         "liquid.asset": "lbtc",
+                         "embed.rangeproof": {{ "nostr.event": {{ "content": "hi" }} }} }},
+                         {{ "id": "rest", "destination": "change" }} ] }} }} }}"#
+            ))
+            .expect("manifest should parse");
+            validate(&m)
+                .issues
+                .iter()
+                .filter(|i| i.message.contains("does not list it"))
+                .map(|i| i.message.split('\'').nth(1).unwrap_or_default().to_string())
+                .collect()
+        };
+        assert!(not_listed(r#"["embed", "issuance", "liquid", "nostr"]"#).is_empty());
+        assert_eq!(not_listed(r#"["issuance", "nostr"]"#), ["liquid", "embed"]);
+        assert_eq!(not_listed(r#"["embed", "issuance", "nostr"]"#), ["liquid"]);
+        assert_eq!(not_listed(r#"["issuance", "liquid", "nostr"]"#), ["embed"]);
+    }
+
+    /// An input carries one issuance, and the key says which kind.
+    #[test]
+    fn an_input_has_one_issuance_and_no_kind() {
+        let parse = |fields: &str| {
+            Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": ["issuance"],
+                     "actions": {{ "A": {{ "inputs": [ {{ "id": "i0", "utxo_source": "wallet",
+                       {fields} }} ] }} }} }}"#
+            ))
+        };
+        let both = parse(
+            r#""issuance.new": { "asset_amount_sat": "1" },
+               "issuance.reissue": { "asset_amount_sat": "1", "entropy": "{instance.E}" }"#,
+        )
+        .expect_err("two issuances on one input");
+        assert!(both.to_string().contains("one issuance"), "{both}");
+        let kind = parse(r#""issuance.new": { "kind": "new", "asset_amount_sat": "1" }"#)
+            .expect_err("a kind beside the key");
+        assert!(kind.to_string().contains("already says"), "{kind}");
+        let old = parse(r#""issuance": { "kind": "new", "asset_amount_sat": "1" }"#)
+            .expect_err("the unprefixed field");
+        assert!(old.to_string().contains("issuance"), "{old}");
+    }
+
+    /// Listing an extension that nothing uses is allowed: an extension may change how a
+    /// wallet behaves without adding a field, so there is nothing to second-guess.
+    #[test]
+    fn listing_more_than_you_use_is_allowed() {
         let m = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "chain": "bitcoin",
-                 "requires": ["simplicity"],
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
+                 "requires": ["simplicityhl"],
                  "actions": { "Pay": { "outputs": [ { "id": "o0", "amount_sat": "1000",
                    "destination": "wallet" } ] } } }"#,
         )
         .expect("manifest should parse");
         let report = validate(&m);
+        assert!(report.is_ok(), "{:?}", report.issues);
         assert!(
-            report.is_ok(),
-            "overdeclaring must not block a run: {:?}",
-            report.issues
-        );
-        assert!(
-            messages(&report).contains("declares 'simplicity' but nothing"),
+            !messages(&report).contains("simplicityhl"),
             "{}",
             messages(&report)
         );
     }
 
-    /// A namespaced capability is judged in neither direction: never inferred, never
-    /// reported unused. This crate does not know what it means, and guessing either way
-    /// would be worse than silence.
+    /// A proprietary extension listed with no fields is carried without judgement: this
+    /// crate does not know what it means.
     #[test]
-    fn a_namespaced_capability_is_carried_without_judgement() {
+    fn a_proprietary_extension_is_carried_without_judgement() {
         let report = validate(&caps_manifest(
             "elements",
-            r#"["simplicity", "custom::my-feature"]"#,
+            r#"["simplicityhl", "custom::my-feature"]"#,
             "",
         ));
         assert!(report.is_ok(), "{:?}", report.issues);
@@ -1526,22 +1751,127 @@ mod tests {
         );
     }
 
-    /// A manifest that declares nothing and uses nothing is portable to stock Bitcoin —
+    /// A proprietary extension's fields are prefixed with its id, so using one is read off
+    /// the key like any other: it must be listed, and listing it is enough to parse.
+    #[test]
+    fn a_proprietary_field_needs_its_extension_listed() {
+        let manifest = |requires: &str| {
+            Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
+                     "requires": {requires},
+                     "actions": {{ "Pay": {{ "outputs": [ {{ "id": "o0", "amount_sat": "1000",
+                       "destination": "wallet", "acme::memo.text": "{{params.note}}" }} ] }} }} }}"#
+            ))
+            .expect("a proprietary field parses")
+        };
+        let unlisted = messages(&validate(&manifest("[]")));
+        assert!(
+            unlisted.contains("uses the 'acme::memo' extension but does not list it"),
+            "{unlisted}"
+        );
+        let listed = validate(&manifest(r#"["acme::memo"]"#));
+        assert!(listed.is_ok(), "{:?}", listed.issues);
+
+        // A prefix that is neither a named extension nor a proprietary id is just an
+        // unknown key, which catches a misspelled extension name.
+        let typo = Manifest::from_json_str(
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "actions": { "Pay": { "outputs": [ { "id": "o0", "amount_sat": "1",
+                   "destination": "wallet", "liqiud.asset": "lbtc" } ] } } }"#,
+        )
+        .expect_err("a misspelled prefix must not parse");
+        assert!(typo.to_string().contains("liqiud.asset"), "{typo}");
+    }
+
+    /// Annotations are removed before the model sees the manifest, wherever they are and
+    /// whoever defined them. `$description` is kept, and only where the format has one.
+    #[test]
+    fn annotations_are_ignored_anywhere() {
+        let m = Manifest::from_json_str(
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
+                 "$schema": "https://example.invalid/s.json",
+                 "$acme::registry.icon": "data:,",
+                 "$description": "kept",
+                 "actions": { "Pay": { "$comment": "a note",
+                   "outputs": [ { "id": "o0", "amount_sat": "1000",
+                     "destination": "wallet", "$x::note": { "any": ["json"] } } ] } } }"#,
+        )
+        .expect("annotations must not stop a manifest parsing");
+        assert_eq!(m.description.as_deref(), Some("kept"));
+        // An annotation uses no extension, so nothing needs listing.
+        assert!(m.inferred_capabilities().is_empty());
+        assert!(validate(&m).is_ok());
+
+        // The unmarked key is not an annotation, and no longer a field either.
+        let err = Manifest::from_json_str(
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "description": "old" }"#,
+        )
+        .expect_err("`description` without the marker is an unknown key");
+        assert!(err.to_string().contains("description"), "{err}");
+    }
+
+    /// A manifest that lists nothing and uses nothing is portable to stock Bitcoin —
     /// the case that motivates `requires` having a meaningful empty value.
     #[test]
     fn a_plain_manifest_validates_on_bitcoin() {
         let m = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "chain": "bitcoin",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
                  "requires": [],
                  "actions": { "Pay": { "outputs": [ { "id": "o0", "amount_sat": "1000",
-                   "destination": "wallet", "asset": "lbtc" } ] } } }"#,
+                   "destination": "wallet" } ] } } }"#,
         )
         .expect("manifest should parse");
         let report = validate(&m);
         assert!(
             report.is_ok() && !messages(&report).contains("requires"),
-            "a plain payment manifest must raise no capability findings: {}",
+            "a plain payment manifest must raise no extension findings: {}",
             messages(&report)
+        );
+    }
+
+    /// The same plain manifest runs on Liquid, where the one coin is the policy asset.
+    #[test]
+    fn a_plain_manifest_validates_on_liquid_without_listing_it() {
+        let m = Manifest::from_json_str(
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "liquid",
+                 "actions": { "Pay": { "allow_change": true,
+                   "outputs": [ { "id": "o0", "amount_sat": "1000",
+                     "destination": "wallet" } ] } } }"#,
+        )
+        .expect("manifest should parse");
+        assert!(m.inferred_capabilities().is_empty());
+        let report = validate(&m);
+        assert!(
+            !messages(&report).contains("requires"),
+            "{}",
+            messages(&report)
+        );
+    }
+
+    /// `liquid.allow_change_assets` widens which assets may come back as change. It does
+    /// not turn change on, so it cannot stand without the core field.
+    #[test]
+    fn allow_change_assets_needs_allow_change() {
+        use crate::manifest::AllowChange;
+        let parse = |fields: &str| {
+            Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": ["liquid"],
+                     "actions": {{ "A": {{ {fields} }} }} }}"#
+            ))
+        };
+        let policy = |fields: &str| parse(fields).expect("parses").actions["A"].allow_change;
+        assert_eq!(policy(r#""outputs": []"#), AllowChange::None);
+        assert_eq!(policy(r#""allow_change": false"#), AllowChange::None);
+        assert_eq!(policy(r#""allow_change": true"#), AllowChange::LbtcOnly);
+        assert_eq!(
+            policy(r#""allow_change": true, "liquid.allow_change_assets": "any""#),
+            AllowChange::Any
+        );
+        let err = parse(r#""liquid.allow_change_assets": "any""#).expect_err("widening nothing");
+        assert!(err.to_string().contains("\"allow_change\": true"), "{err}");
+        assert!(
+            parse(r#""allow_change": "lbtc_only""#).is_err(),
+            "the old enum is gone"
         );
     }
 
@@ -1551,16 +1881,16 @@ mod tests {
     fn sites_must_bind_a_closed_utxo_types_required_params() {
         let validate_site = |dest: &str| {
             let manifest = Manifest::from_json_str(&format!(
-                r#"{{ "manifest_version": "0.3.0", "protocol": "t",
-                      "requires": ["simplicity"],
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t",
+                      "requires": ["simplicityhl"],
                       "actions": {{ "A": {{
                         "params": {{ "claim": {{ "type": "bytes32" }} }},
                         "outputs": [ {{ "id": "o0", "amount_sat": "1", "destination": {dest} }} ] }} }},
                       "utxo_types": {{ "vault": {{
-                        "description": "d",
+                        "$description": "d",
                         "params": {{ "STATE": {{ "type": "bytes32", "default": "0xff" }},
                                      "DEBT":  {{ "type": "u64" }} }},
-                        "script": {{ "type": "simplicity", "source": "./x.simf" }} }} }} }}"#
+                        "simplicityhl.script": {{ "source": "./x.simf" }} }} }} }}"#
             ))
             .expect("manifest should parse");
             validate(&manifest)
@@ -1580,7 +1910,7 @@ mod tests {
 
         // Bound → clean. `STATE` still takes its default.
         let report =
-            validate_site(r#"{ "utxo_type": "vault", "args": { "DEBT": "params.claim" } }"#);
+            validate_site(r#"{ "utxo_type": "vault", "args": { "DEBT": "{params.claim}" } }"#);
         assert!(report.is_ok(), "{:?}", report.issues);
 
         // A misspelled binding is an error, not a silent no-op.
@@ -1596,11 +1926,11 @@ mod tests {
 
         // `args` against a type with no interface binds nothing — say so.
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
                  "actions": { "A": { "outputs": [ { "id": "o0", "amount_sat": "1",
                    "destination": { "utxo_type": "plain", "args": { "X": "1" } } } ] } },
-                 "utxo_types": { "plain": { "description": "d",
-                   "script": { "type": "simplicity", "source": "./x.simf" } } } }"#,
+                 "utxo_types": { "plain": { "$description": "d",
+                   "simplicityhl.script": { "source": "./x.simf" } } } }"#,
         )
         .unwrap();
         let report = validate(&manifest);
@@ -1619,7 +1949,7 @@ mod tests {
     fn a_rangeproof_embed_needs_something_to_embed_into() {
         let validate_output = |output: &str| {
             let manifest = Manifest::from_json_str(&format!(
-                r#"{{ "manifest_version": "0.3.1", "protocol": "t",
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t",
                       "requires": ["embed"],
                       "actions": {{ "A": {{ "outputs": [ {output} ] }} }} }}"#
             ))
@@ -1635,28 +1965,28 @@ mod tests {
 
         for (output, expect) in [
             (
-                r#"{"id":"o","destination":"change","asset":"lbtc","rangeproof_embed":"x"}"#,
+                r#"{"id":"o","destination":"change","liquid.asset":"lbtc","embed.rangeproof":"x"}"#,
                 "a change output is never blinded",
             ),
             (
-                r#"{"id":"o","destination":{"type":"op_return"},"asset":"lbtc","rangeproof_embed":"x"}"#,
+                r#"{"id":"o","destination":{"type":"op_return"},"liquid.asset":"lbtc","embed.rangeproof":"x"}"#,
                 "an OP_RETURN output is never blinded",
             ),
             (
-                r#"{"id":"o","destination":{"type":"burn"},"asset":"lbtc","rangeproof_embed":"x"}"#,
+                r#"{"id":"o","destination":{"type":"burn"},"liquid.asset":"lbtc","embed.rangeproof":"x"}"#,
                 "a burn output is never blinded",
             ),
             (
-                r#"{"id":"o","destination":{"type":"fee"},"asset":"lbtc","rangeproof_embed":"x"}"#,
+                r#"{"id":"o","destination":{ "liquid.fee": {} },"liquid.asset":"lbtc","embed.rangeproof":"x"}"#,
                 "the fee output is never blinded",
             ),
             (
-                r#"{"id":"o","destination":{"script_hash":"params.h"},"amount_sat":"1","rangeproof_embed":"x"}"#,
+                r#"{"id":"o","destination":{"script_hash":"{params.h}"},"amount_sat":"1","embed.rangeproof":"x"}"#,
                 "a script_hash output is never blinded",
             ),
             (
-                r#"{"id":"o","destination":"wallet","amount_sat":"1","confidential":false,"rangeproof_embed":"x"}"#,
-                "\"confidential\": false",
+                r#"{"id":"o","destination":"wallet","amount_sat":"1","liquid.confidential":false,"embed.rangeproof":"x"}"#,
+                "\"liquid.confidential\": false",
             ),
         ] {
             let msg = validate_output(output);
@@ -1668,7 +1998,7 @@ mod tests {
 
         // The one that should be clean: a confidential wallet output.
         let msg = validate_output(
-            r#"{"id":"o","destination":"wallet","amount_sat":"1","rangeproof_embed":"x"}"#,
+            r#"{"id":"o","destination":"wallet","amount_sat":"1","embed.rangeproof":"x"}"#,
         );
         assert!(
             msg.is_empty(),
@@ -1689,10 +2019,10 @@ mod tests {
                 r#"["embed"]"#
             };
             let manifest = Manifest::from_json_str(&format!(
-                r#"{{ "manifest_version": "0.3.1", "protocol": "t", "requires": {requires},
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": {requires},
                       "actions": {{ "A": {{ "outputs": [ {{ "id": "o",
                         "destination": "wallet", "amount_sat": "1",
-                        "rangeproof_embed": {embed} }} ] }} }} }}"#
+                        "embed.rangeproof": {embed} }} ] }} }} }}"#
             ))
             .expect("manifest should parse");
             let report = validate(&manifest);
@@ -1713,15 +2043,16 @@ mod tests {
         .is_empty());
 
         // A reference could resolve to anything; the engine checks the resolved length.
-        assert!(validate_embed(r#""params.body""#).is_empty());
-        assert!(
-            validate_embed(r#"{"nostr":{"content":"hi","sign_with":"params.author"}}"#).is_empty()
-        );
+        assert!(validate_embed(r#""{params.body}""#).is_empty());
+        assert!(validate_embed(
+            r#"{"nostr.event":{"content":"hi","sign_with":"{params.author}"}}"#
+        )
+        .is_empty());
 
         for key in ["wallet", "m/44h/1237h/0h/0/0", "M/44'/1237'/7'/0/0"] {
             assert!(
                 validate_embed(&format!(
-                    r#"{{"nostr":{{"content":"hi","sign_with":"{key}"}}}}"#
+                    r#"{{"nostr.event":{{"content":"hi","sign_with":"{key}"}}}}"#
                 ))
                 .is_empty(),
                 "'{key}' is a valid signing key"
@@ -1736,7 +2067,7 @@ mod tests {
         ] {
             assert!(
                 validate_embed(&format!(
-                    r#"{{"nostr":{{"content":"hi","sign_with":"{key}"}}}}"#
+                    r#"{{"nostr.event":{{"content":"hi","sign_with":"{key}"}}}}"#
                 ))
                 .contains(&format!("unknown signing key '{key}'")),
                 "'{key}' must be refused"
@@ -1745,21 +2076,26 @@ mod tests {
 
         // A kind that edits a profile, a contact list or other events is not signable.
         assert!(
-            validate_embed(r#"{"nostr":{"content":"hi","kind":30023}}"#).is_empty(),
+            validate_embed(r#"{"nostr.event":{"content":"hi","kind":30023}}"#).is_empty(),
             "a long-form article is allowed"
         );
         for kind in [0, 3, 5] {
             assert!(
-                validate_embed(&format!(r#"{{"nostr":{{"content":"hi","kind":{kind}}}}}"#))
-                    .contains(&format!("kind {kind} may not be signed")),
+                validate_embed(&format!(
+                    r#"{{"nostr.event":{{"content":"hi","kind":{kind}}}}}"#
+                ))
+                .contains(&format!("kind {kind} may not be signed")),
                 "kind {kind} must be refused"
             );
         }
 
         // Content is measured against what is left once the event is wrapped around it.
         let room = crate::rangeproof::MAX_PAYLOAD - crate::rangeproof::NOSTR_ENVELOPE_MIN;
-        let fits = format!(r#"{{"nostr":{{"content":"{}"}}}}"#, "x".repeat(room));
-        let over = format!(r#"{{"nostr":{{"content":"{}"}}}}"#, "x".repeat(room + 1));
+        let fits = format!(r#"{{"nostr.event":{{"content":"{}"}}}}"#, "x".repeat(room));
+        let over = format!(
+            r#"{{"nostr.event":{{"content":"{}"}}}}"#,
+            "x".repeat(room + 1)
+        );
         assert!(validate_embed(&fits).is_empty());
         assert!(validate_embed(&over).contains("at most 2792 fit"));
     }
@@ -1770,26 +2106,30 @@ mod tests {
     fn a_rangeproof_embed_needs_its_capabilities() {
         let issues = |requires: &str, embed: &str| {
             let manifest = Manifest::from_json_str(&format!(
-                r#"{{ "manifest_version": "0.3.1", "protocol": "t", "requires": {requires},
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": {requires},
                       "actions": {{ "A": {{ "outputs": [ {{ "id": "o",
                         "destination": "wallet", "amount_sat": "1",
-                        "rangeproof_embed": {embed} }} ] }} }} }}"#
+                        "embed.rangeproof": {embed} }} ] }} }} }}"#
             ))
             .expect("manifest should parse");
             messages(&validate(&manifest))
         };
         let embed = r#"["embed"]"#;
-        let both = r#"["embed", "nostr"]"#;
-        let nostr = r#"{"nostr":{"content":"hi"}}"#;
+        let nostr = r#"{"nostr.event":{"content":"hi"}}"#;
+        let unlisted = |ext: &str| format!("uses the '{ext}' extension but does not list it");
 
-        assert!(issues("[]", r#""hello""#).contains("uses 'embed' but does not declare it"));
+        assert!(issues("[]", r#""hello""#).contains(&unlisted("embed")));
         assert!(issues(embed, r#""hello""#).is_empty());
+        // `liquid` alone gives an output a rangeproof, not a wallet that writes into it.
+        assert!(issues(r#"["liquid"]"#, r#""hello""#).contains(&unlisted("embed")));
 
-        // The nostr form needs both: one to carry the event, one to sign it.
-        assert!(issues(embed, nostr).contains("uses 'nostr' but does not declare it"));
-        assert!(issues(r#"["nostr"]"#, nostr).contains("uses 'embed' but does not declare it"));
-        assert!(issues(both, nostr).is_empty());
-        assert!(issues(both, r#""hello""#).contains("declares 'nostr' but nothing"));
+        // The nostr form needs a signer as well as somewhere to put the event, and each
+        // is listed by name: neither `embed` nor `nostr` stands for the other.
+        assert!(issues(embed, nostr).contains(&unlisted("nostr")));
+        assert!(issues(r#"["nostr"]"#, nostr).contains(&unlisted("embed")));
+        assert!(issues(r#"["embed", "nostr"]"#, nostr).is_empty());
+        // Listing more than is used is allowed.
+        assert!(issues(r#"["embed", "nostr"]"#, r#""hello""#).is_empty());
     }
 
     /// Bitcoin has no rangeproofs. A message there would be dropped without a word, so it
@@ -1797,28 +2137,28 @@ mod tests {
     #[test]
     fn a_rangeproof_embed_is_refused_on_bitcoin() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.1", "protocol": "t", "chain": "bitcoin",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
                  "actions": { "A": { "outputs": [ { "id": "o", "destination": "wallet",
-                   "amount_sat": "1", "rangeproof_embed": "hello" } ] } } }"#,
+                   "amount_sat": "1", "embed.rangeproof": "hello" } ] } } }"#,
         )
         .expect("manifest should parse");
         let mismatches = manifest.chain_mismatches();
         assert_eq!(mismatches.len(), 1, "{mismatches:?}");
         assert!(mismatches[0]
             .location
-            .ends_with("outputs.o.rangeproof_embed"));
+            .ends_with("outputs.o.embed.rangeproof"));
     }
 
     /// Build a manifest with a single action whose one wallet input carries the
     /// given `witnesses` JSON, then validate it.
     fn validate_with_input_witnesses(witnesses: Value) -> Report {
         let manifest: Manifest = serde_json::from_value(serde_json::json!({
-            "manifest_version": "0.3.0",
+            "manifest_version": "0.4.0",
             "protocol": "test",
             "actions": {
                 "A": {
                     "inputs": [
-                        { "id": "in0", "utxo_source": "wallet", "witnesses": witnesses }
+                        { "id": "in0", "utxo_source": "wallet", "simplicityhl.witnesses": witnesses }
                     ]
                 }
             }
@@ -2003,8 +2343,9 @@ mod tests {
     fn validate_with_ui(intent: Option<&str>, legs: Value) -> Report {
         let manifest: Manifest = Manifest::from_json_str(
             &serde_json::json!({
-                "manifest_version": "0.3.0",
+                "manifest_version": "0.4.0",
                 "protocol": "test",
+                "requires": ["liquid"],
                 "contract_templates": { "T": {
                     "fields": {
                         "PRINCIPAL_ASSET_ID": { "type": "liquid.asset_id" },
@@ -2026,6 +2367,90 @@ mod tests {
             .filter(|i| i.severity == Severity::Error && i.location == loc)
             .map(|i| i.message.clone())
             .collect()
+    }
+
+    /// What stands in an intent's braces is an expression, as in a value, so a name in
+    /// it that the action does not have is refused here and not shown raw to a signer.
+    #[test]
+    fn an_intent_reads_only_names_the_action_has() {
+        let intent_errors = |intent: &str| {
+            let report = validate_with_ui(Some(intent), serde_json::json!([]));
+            errors_at(&report, "contract_templates.T.actions.M.intent")
+        };
+        assert!(intent_errors("pay {instance.AMOUNT} now").is_empty());
+        for (intent, why) in [
+            ("pay {instance.AMOUT}", "declares no field 'AMOUT'"),
+            ("pay {params.amount}", "declares no param 'amount'"),
+            (
+                "pay {inputs.funding.amount_sat - fee}",
+                "has no input 'funding'",
+            ),
+        ] {
+            let errors = intent_errors(intent);
+            assert!(
+                errors.iter().any(|e| e.contains(why)),
+                "{intent}: {errors:?}"
+            );
+        }
+    }
+
+    /// A field that holds an integer takes digits or an expression in braces. Anything
+    /// else is text where a number belongs, which is what forgotten braces look like.
+    #[test]
+    fn an_integer_field_takes_digits_or_an_expression_in_braces() {
+        let errors = |amount: &str| -> Vec<String> {
+            let report = report_for_action(&format!(
+                r#""params": {{ "n": {{ "type": "u64" }} }},
+                   "inputs": [ {{ "id": "in0", "utxo_source": "wallet",
+                                 "amount_sat": {{ "min_amount": {amount} }} }} ],
+                   "outputs": [ {{ "id": "o", "destination": "wallet",
+                                  "amount_sat": {amount} }} ]"#
+            ));
+            report
+                .issues
+                .iter()
+                .filter(|i| i.severity == Severity::Error && i.message.contains("whole number"))
+                .map(|i| i.location.clone())
+                .collect()
+        };
+        for fine in [
+            "1000",
+            r#""1000""#,
+            r#""{params.n}""#,
+            r#""{params.n - fee}""#,
+        ] {
+            assert!(errors(fine).is_empty(), "{fine}: {:?}", errors(fine));
+        }
+        assert_eq!(
+            errors(r#""params.n - fee""#),
+            [
+                "actions.Fund.inputs.in0.amount_sat.min_amount",
+                "actions.Fund.outputs.o.amount_sat"
+            ]
+        );
+    }
+
+    /// A name with no braces is text. It parses, since text is allowed, and is warned
+    /// about, since it is almost never meant.
+    #[test]
+    fn a_name_without_braces_is_text_and_is_warned_about() {
+        let report = report_for_action(
+            r#""params": { "dest": { "type": "string" },
+                           "twice": { "type": "u64", "compute": "2" } },
+               "inputs": [ { "id": "in0", "utxo_source": "wallet" } ],
+               "outputs": [ { "id": "o", "destination": "params.dest", "amount_sat": "1" } ]"#,
+        );
+        let warned: Vec<&str> = report
+            .issues
+            .iter()
+            .filter(|i| i.severity == Severity::Warning && i.message.contains("has no braces"))
+            .map(|i| i.location.as_str())
+            .collect();
+        assert_eq!(warned, ["actions.Fund.outputs.0.destination"]);
+        // A `compute` that is not an expression computes nothing.
+        assert!(errors_at(&report, "actions.Fund.params.twice.compute")
+            .iter()
+            .any(|e| e.contains("not something to compute")));
     }
 
     #[test]
@@ -2101,7 +2526,7 @@ mod tests {
         // A standalone action has no enclosing template, so there is nothing for it
         // to construct — and the old `create_instance.template` let it name any.
         let manifest: Manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
                  "actions": { "A": { "create_instance": { "fields": {} } } } }"#,
         )
         .expect("test manifest should parse");
@@ -2118,7 +2543,7 @@ mod tests {
     #[test]
     fn create_instance_inside_a_template_is_accepted() {
         let manifest: Manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
                  "contract_templates": { "T": { "fields": {},
                    "actions": { "A": { "create_instance": { "fields": {} } } } } } }"#,
         )
@@ -2135,14 +2560,14 @@ mod tests {
     fn validate_with_hook(set: Value) -> Report {
         validate_with_hook_and_params(
             set,
-            serde_json::json!({ "B": { "type": "u64", "compute": { "type": "hook" } } }),
+            serde_json::json!({ "B": { "type": "u64", "compute": { "hook": {} } } }),
         )
     }
 
     fn validate_with_hook_and_params(set: Value, params: Value) -> Report {
         let manifest: Manifest = Manifest::from_json_str(
             &serde_json::json!({
-                "manifest_version": "0.3.0",
+                "manifest_version": "0.4.0",
                 "protocol": "test",
                 "actions": { "A": { "params": params, "on_pre_broadcast": { "set": set } } }
             })
@@ -2157,8 +2582,8 @@ mod tests {
         // The bare string is what every existing hook already writes; the structured
         // form must mean the same thing.
         let report = validate_with_hook(serde_json::json!({
-            "instance.A": "params.X * 2",
-            "params.B": { "type": "expr", "expr": "params.X + 1" }
+            "instance.A": "{params.X * 2}",
+            "params.B": { "expr": "params.X + 1" }
         }));
         assert_eq!(report.errors(), 0, "unexpected errors: {:?}", report.issues);
     }
@@ -2168,8 +2593,8 @@ mod tests {
         // The typo hole this rule exists to close: before it, `params.TYPO` was accepted,
         // filled a slot nobody read, and surfaced later as a wrong covenant address.
         let report = validate_with_hook_and_params(
-            serde_json::json!({ "params.TYPO": "params.X + 1" }),
-            serde_json::json!({ "REAL": { "type": "u64", "compute": { "type": "hook" } } }),
+            serde_json::json!({ "params.TYPO": "{params.X + 1}" }),
+            serde_json::json!({ "REAL": { "type": "u64", "compute": { "hook": {} } } }),
         );
         assert!(
             errors_at(&report, "actions.A.on_pre_broadcast.set.params.TYPO")
@@ -2185,8 +2610,8 @@ mod tests {
         // The converse: declared as hook-supplied, but nothing supplies it. Since a hook
         // param is never prompted either, this reaches PSET build with a hole in it.
         let report = validate_with_hook_and_params(
-            serde_json::json!({ "instance.A": "1 + 1" }),
-            serde_json::json!({ "ORPHAN": { "type": "u64", "compute": { "type": "hook" } } }),
+            serde_json::json!({ "instance.A": "{1 + 1}" }),
+            serde_json::json!({ "ORPHAN": { "type": "u64", "compute": { "hook": {} } } }),
         );
         assert!(
             errors_at(&report, "actions.A.params.ORPHAN")
@@ -2200,19 +2625,19 @@ mod tests {
     #[test]
     fn a_declared_hook_param_that_is_set_passes() {
         let report = validate_with_hook_and_params(
-            serde_json::json!({ "params.FILLED": "params.X + 1" }),
-            serde_json::json!({ "FILLED": { "type": "u64", "compute": { "type": "hook" } } }),
+            serde_json::json!({ "params.FILLED": "{params.X + 1}" }),
+            serde_json::json!({ "FILLED": { "type": "u64", "compute": { "hook": {} } } }),
         );
         assert_eq!(report.errors(), 0, "unexpected errors: {:?}", report.issues);
     }
 
     #[test]
     fn hook_compute_is_not_a_value_a_hook_can_set() {
-        // `{"type": "hook"}` declares where a value comes FROM; it is meaningless as the
+        // `{ "hook": {} }` declares where a value comes FROM; it is meaningless as the
         // value itself, and would otherwise be silently skipped at run time.
         let report = validate_with_hook_and_params(
-            serde_json::json!({ "params.B": { "type": "hook" } }),
-            serde_json::json!({ "B": { "type": "u64", "compute": { "type": "hook" } } }),
+            serde_json::json!({ "params.B": { "hook": {} } }),
+            serde_json::json!({ "B": { "type": "u64", "compute": { "hook": {} } } }),
         );
         assert!(
             errors_at(&report, "actions.A.on_pre_broadcast.set.params.B")
@@ -2227,7 +2652,7 @@ mod tests {
     fn hook_rejects_wallet_values() {
         // A wallet value differs per user; an instance field feeds covenant addresses.
         let report = validate_with_hook(serde_json::json!({
-            "instance.KEY": { "type": "wallet", "wallet": "key" }
+            "instance.KEY": { "wallet": "key" }
         }));
         assert!(
             errors_at(&report, "actions.A.on_pre_broadcast.set.instance.KEY")
@@ -2241,8 +2666,8 @@ mod tests {
     #[test]
     fn hook_rejects_tapleaf_and_simf_fn() {
         for spec in [
-            serde_json::json!({ "type": "tapleaf", "simf": "./a.simf" }),
-            serde_json::json!({ "type": "simf_fn", "simf": "./a.simf" }),
+            serde_json::json!({ "simplicityhl.tapleaf": { "simf": "./a.simf" } }),
+            serde_json::json!({ "simplicityhl.simf_fn": { "simf": "./a.simf" } }),
         ] {
             let report = validate_with_hook(serde_json::json!({ "instance.H": spec }));
             assert!(
@@ -2257,9 +2682,9 @@ mod tests {
     fn on_resolved_hooks_are_checked_too() {
         // The input hook and the action hook are one type now, so one rule covers both.
         let manifest: Manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": { "inputs": [
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": { "inputs": [
                  { "id": "in0", "utxo_source": "wallet", "on_resolved": { "set": {
-                   "instance.K": { "type": "wallet", "wallet": "key" } } } } ] } } }"#,
+                   "instance.K": { "wallet": "key" } } } } ] } } }"#,
         )
         .expect("test manifest should parse");
         let report = validate(&manifest);
@@ -2277,7 +2702,7 @@ mod tests {
     /// One action named `Fund`, whose body is spliced in verbatim.
     fn report_for_action(body: &str) -> Report {
         let manifest = Manifest::from_json_str(&format!(
-            r#"{{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{{ "manifest_version": "0.4.0", "protocol": "t",
                   "actions": {{ "Fund": {{ {body} }} }} }}"#
         ))
         .expect("manifest should parse");
@@ -2323,19 +2748,21 @@ mod tests {
         let fixed_out = r#"{ "id": "o0", "destination": "wallet", "amount_sat": "10000" }"#;
         for body in [
             // `allow_change`, in both spellings that cover the policy asset.
-            format!(r#""allow_change": "lbtc_only", {WALLET_INPUT} "outputs": [ {fixed_out} ]"#),
-            format!(r#""allow_change": "any", {WALLET_INPUT} "outputs": [ {fixed_out} ]"#),
+            format!(r#""allow_change": true, {WALLET_INPUT} "outputs": [ {fixed_out} ]"#),
+            format!(
+                r#""allow_change": true, "liquid.allow_change_assets": "any", {WALLET_INPUT} "outputs": [ {fixed_out} ]"#
+            ),
             // A declared change output. Its asset is a reference that resolves only
             // against a network, and it counts anyway — see `lbtc_surplus_has_a_home`.
             format!(
                 r#"{WALLET_INPUT} "outputs": [ {fixed_out},
-                   {{ "id": "chg", "destination": "change", "asset": "instance.COLLATERAL_ASSET_ID" }} ]"#
+                   {{ "id": "chg", "destination": "change", "liquid.asset": "{{instance.COLLATERAL_ASSET_ID}}" }} ]"#
             ),
             // An output sized by the fee consumes the inputs exactly, which is how a
             // covenant that pins the fee's output index balances without change.
             format!(
                 r#"{WALLET_INPUT} "outputs": [ {{ "id": "o0", "destination": "wallet",
-                   "amount_sat": "inputs.in0.amount - fee" }} ]"#
+                   "amount_sat": "{{inputs.in0.amount - fee}}" }} ]"#
             ),
         ] {
             let report = report_for_action(&body);

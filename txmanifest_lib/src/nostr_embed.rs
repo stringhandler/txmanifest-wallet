@@ -251,8 +251,9 @@ mod tests {
         }
     }
 
-    /// Literal text is literal. `fee` and a bare param name mean something in an amount
-    /// formula; in a note, a tag or a key name they are just words.
+    /// Literal text is literal. Only braces make a string an expression, so `fee`, a
+    /// param's name and even `params.content` are just words in a note, a tag or a key
+    /// name.
     #[test]
     fn only_a_written_reference_is_resolved() {
         let w = wallet();
@@ -260,7 +261,10 @@ mod tests {
         ctx.set_param("content", "the note");
         ctx.set_param("wallet", "m/84h/1776h/0h/0/0");
         let mut s = spec("fee");
-        s.tags = Some(vec![vec!["t".to_string(), "content".to_string()]]);
+        s.tags = Some(vec![
+            vec!["t".to_string(), "content".to_string()],
+            vec!["t".to_string(), "params.content".to_string()],
+        ]);
         s.sign_with = Some("wallet".to_string());
 
         let signed = build(&s, &ctx, &w).unwrap();
@@ -269,6 +273,7 @@ mod tests {
         assert_eq!(event.content, "fee");
         let tags: Vec<Vec<String>> = event.tags.iter().map(|t| t.clone().to_vec()).collect();
         assert_eq!(tags[0][1], "content");
+        assert_eq!(tags[1][1], "params.content");
     }
 
     /// `validate` subtracts this from the capacity, so it must never overstate.
@@ -283,9 +288,14 @@ mod tests {
     /// A reference that resolves to nothing must not be published as its own name.
     #[test]
     fn an_unresolved_reference_is_an_error() {
-        let err = build(&spec("params.mesage"), &ExecutionContext::new(), &wallet()).unwrap_err();
+        let err = build(
+            &spec("{params.mesage}"),
+            &ExecutionContext::new(),
+            &wallet(),
+        )
+        .unwrap_err();
         assert!(
-            format!("{err:#}").contains("'params.mesage' does not resolve"),
+            format!("{err:#}").contains("'{params.mesage}' does not resolve"),
             "{err:#}"
         );
     }
@@ -295,8 +305,8 @@ mod tests {
         let w = wallet();
         let mut ctx = ExecutionContext::new();
         ctx.set_param("headline", "resolved from a param");
-        let mut s = spec("params.headline");
-        s.tags = Some(vec![vec!["t".to_string(), "params.headline".to_string()]]);
+        let mut s = spec("{params.headline}");
+        s.tags = Some(vec![vec!["t".to_string(), "{params.headline}".to_string()]]);
 
         let signed = build(&s, &ctx, &w).unwrap();
         let event = Event::from_json(String::from_utf8(signed.json).unwrap()).unwrap();

@@ -37,11 +37,11 @@ fn reproduces_offer_creation_opreturn() {
     ctx.set_compile_param("LOAN_EXPIRATION_TIME", "2536857");
     ctx.set_compile_param("PRINCIPAL_INTEREST_RATE", "10000");
     let data = serde_json::json!({ "parts": [
-        { "type": "bytes", "value": "instance.LENDING_PROGRAM_ID" },
-        { "type": "liquid.asset_id", "value": "instance.PRINCIPAL_ASSET_ID" },
-        { "type": "u64", "value": "instance.PRINCIPAL_AMOUNT" },
-        { "type": "u32", "value": "instance.LOAN_EXPIRATION_TIME" },
-        { "type": "u16", "value": "instance.PRINCIPAL_INTEREST_RATE" }
+        { "type": "bytes", "value": "{instance.LENDING_PROGRAM_ID}" },
+        { "type": "liquid.asset_id", "value": "{instance.PRINCIPAL_ASSET_ID}" },
+        { "type": "u64", "value": "{instance.PRINCIPAL_AMOUNT}" },
+        { "type": "u32", "value": "{instance.LOAN_EXPIRATION_TIME}" },
+        { "type": "u16", "value": "{instance.PRINCIPAL_INTEREST_RATE}" }
     ]});
     let bytes = eval::eval_op_return_data(&data, &ctx, &HashMap::new()).unwrap();
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();

@@ -3,5 +3,6 @@ resolver = "2"
 members = ["txmanifest_expr", "txmanifest_core", "txmanifest_lib", "txmanifest_wallet"]
 
 [workspace.dependencies]
+txmanifest-expr = { path = "txmanifest_expr" }
 txmanifest-core = { path = "txmanifest_core" }
 tx-manifest-lib = { path = "txmanifest_lib" }

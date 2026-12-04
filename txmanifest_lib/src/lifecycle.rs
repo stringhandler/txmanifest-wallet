@@ -28,7 +28,7 @@ const SEQUENCE_LOCKTIME_MASK: u32 = 0x0000_ffff;
 /// Accepts `{"relative_blocks": <expr>}` (block-based BIP68 relative lock),
 /// `{"relative_seconds": <expr>}` (time-based, rounded up to 512-second units),
 /// or a bare integer / expression (used verbatim as the raw nSequence). Expressions
-/// are evaluated in the standard language, so `instance.INHERIT_BLOCKS` etc. work.
+/// are written in braces, so `"{instance.INHERIT_BLOCKS}"` etc. work.
 fn encode_sequence(spec: &serde_json::Value, ctx: &ExecutionContext) -> Result<u32> {
     match spec {
         serde_json::Value::Object(map) => {
@@ -184,8 +184,7 @@ fn resolve_blinding(
 /// Resolve a `script_hash` compute: `address` is a reference or a literal address, and the
 /// result is `sha256(scriptPubKey)` — what the covenant's `output_script_hash` jet returns.
 fn resolve_address_script_hash(address_ref: &str, ctx: &ExecutionContext) -> Result<String> {
-    let address = eval::eval_destination_str(address_ref, ctx)
-        .unwrap_or_else(|| address_ref.trim().to_string());
+    let address = eval::eval_destination_str(address_ref.trim(), ctx)?;
     crate::wallet::script_hash_of_address(&address)
 }
 
@@ -262,7 +261,7 @@ fn resolve_rangeproof_embed(
 
     anyhow::ensure!(
         bytes.len() <= crate::rangeproof::MAX_PAYLOAD,
-        "rangeproof_embed is {} bytes but only {} fit in a rangeproof",
+        "embed.rangeproof is {} bytes but only {} fit in a rangeproof",
         bytes.len(),
         crate::rangeproof::MAX_PAYLOAD,
     );
@@ -1068,13 +1067,11 @@ fn run_inner(
                 let state_match = contract_state.as_ref().and_then(|s| {
                     let candidates = s.utxos_for_type(&type_name);
                     // If the input specifies an asset, filter by it; otherwise take the first.
-                    let asset_filter = input.asset.as_ref().and_then(|v| v.as_str()).map(|a| {
-                        if let Some(k) = a.strip_prefix("instance.") {
-                            ctx.get_compile_param(k).unwrap_or(a).to_string()
-                        } else {
-                            a.to_string()
-                        }
-                    });
+                    let asset_filter = input
+                        .asset
+                        .as_ref()
+                        .and_then(|v| v.as_str())
+                        .map(|a| eval::eval_text(a, &ctx).unwrap_or_else(|_| a.to_string()));
                     // Compared as resolved asset *ids*, not as written. A manifest names
                     // the chain's own unit as `"lbtc"` while the state file records the id
                     // it resolved to, so a raw string compare matched nothing — and the
@@ -1249,10 +1246,10 @@ fn run_inner(
                 }
             }
 
-            // Resolve the runtime input value (e.g. "params.STATE_BYTES").
+            // Resolve the runtime input value (e.g. "{params.STATE_BYTES}").
             let _input_hex: Option<String> = input
                 .as_deref()
-                .and_then(|path| eval::eval_expr_str(path, &ctx).ok());
+                .and_then(|path| eval::eval_text(path, &ctx).ok());
 
             let simf_path = programs.for_compute(simf.as_deref(), program_name.as_deref())?;
 
@@ -1566,8 +1563,8 @@ fn run_inner(
                         Ok(None) => {
                             println!(
                                 "  {} Input '{}' is a reissuance but no entropy was found. Give the 
-         issuance an \"entropy\" reference (e.g. \"instance.YES_ISSUANCE_ENTROPY\",
-         captured by the constructor as \"$inputs.<id>.issuance_entropy\"), or put
+         issuance an \"entropy\" reference (e.g. \"{{instance.YES_ISSUANCE_ENTROPY}}\",
+         captured by the constructor as \"{{$inputs.<id>.issuance_entropy}}\"), or put
          issuance_entropy on this input in the instance file's provided_inputs.",
                                 style("[error]").red(), inp.id
                             );
@@ -2189,7 +2186,7 @@ fn run_inner(
                         if pinned_blinding.is_some() && blinding_key.is_none() {
                             println!(
                                 "  {} Output '{}' pins blinding factors but is explicit — set \
-                                 \"confidential\": true if it is meant to be blinded.",
+                                 \"liquid.confidential\": true if it is meant to be blinded.",
                                 style("[error]").red(),
                                 output.id
                             );
@@ -2279,8 +2276,10 @@ fn run_inner(
                         });
                     }
                     serde_json::Value::String(dest) => {
+                        // An expression that does not resolve is left as written, so the
+                        // refusal below names it.
                         let addr_str =
-                            eval::eval_destination_str(dest, &ctx).unwrap_or_else(|| dest.clone());
+                            eval::eval_destination_str(dest, &ctx).unwrap_or_else(|_| dest.clone());
                         // An unparseable destination is fatal, not skippable. `continue`
                         // here used to drop the output and build the transaction without
                         // it — the declared payment simply missing and its value falling
@@ -2334,7 +2333,7 @@ fn run_inner(
                     serde_json::Value::Object(m) if m.contains_key("script_hash") => {
                         let hash_ref = m["script_hash"].as_str().unwrap_or("");
                         let resolved = eval::eval_destination_str(hash_ref, &ctx)
-                            .unwrap_or_else(|| hash_ref.to_string());
+                            .unwrap_or_else(|_| hash_ref.to_string());
                         let clean = resolved.trim().trim_start_matches("0x");
                         if clean.len() != 64 {
                             println!(
@@ -3725,16 +3724,8 @@ fn select_input(
         .asset
         .as_ref()
         .and_then(|v| v.as_str())
-        .map(|s| {
-            if let Some(k) = s.strip_prefix("instance.") {
-                ctx.get_compile_param(k).unwrap_or(s)
-            } else if let Some(k) = s.strip_prefix("params.") {
-                ctx.get_param(k).unwrap_or(s)
-            } else {
-                s
-            }
-        })
-        .and_then(|s| match s {
+        .map(|s| eval::eval_text(s, ctx).unwrap_or_else(|_| s.to_string()))
+        .and_then(|s| match s.as_str() {
             "lbtc" | "bitcoin" => policy_asset,
             other => other.parse().ok(),
         });
@@ -3744,14 +3735,7 @@ fn select_input(
     //   - { "min_amount": <expr> }     → accept any UTXO with value >= min_amount
     // Surplus non-LBTC value is returned as change by the pset_builder.
     let resolve_amount_str = |s: &str| -> Option<u64> {
-        let resolved = if let Some(k) = s.strip_prefix("instance.") {
-            ctx.get_compile_param(k).unwrap_or(s)
-        } else if let Some(k) = s.strip_prefix("params.") {
-            ctx.get_param(k).unwrap_or(s)
-        } else {
-            s
-        };
-        resolved.parse::<u64>().ok()
+        eval::eval_amount(&serde_json::Value::String(s.to_string()), ctx).ok()
     };
 
     enum AmountConstraint {
@@ -3798,7 +3782,8 @@ fn select_input(
     let from_spk: Option<lwk_wollet::elements::Script> = match input.from_address.as_ref() {
         None => None,
         Some(s) => {
-            let resolved = eval::eval_destination_str(s, ctx).unwrap_or_else(|| s.clone());
+            let resolved = eval::eval_destination_str(s, ctx)
+                .with_context(|| format!("input '{}' from_address", input.id))?;
             let net = network.ok_or_else(|| {
                 anyhow::anyhow!(
                     "input '{}' pins from_address but no network is known",
@@ -3863,13 +3848,8 @@ fn select_input(
         .as_ref()
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
-    let asset_label = if let Some(k) = raw_label.strip_prefix("instance.") {
-        ctx.get_compile_param(k).unwrap_or(raw_label)
-    } else if let Some(k) = raw_label.strip_prefix("params.") {
-        ctx.get_param(k).unwrap_or(raw_label)
-    } else {
-        raw_label
-    };
+    let asset_label = eval::eval_text(raw_label, ctx).unwrap_or_else(|_| raw_label.to_string());
+    let asset_label = asset_label.as_str();
     // Build a per-asset balance summary for the error message.
     let mut balance: std::collections::BTreeMap<String, (u64, usize)> =
         std::collections::BTreeMap::new();
@@ -3960,10 +3940,10 @@ fn resolve_issuance_entropy(
     let entropy_ref = spec.and_then(|v| v.get("entropy")).and_then(|v| v.as_str());
 
     let hex = match entropy_ref {
-        Some(r) => Some(eval::resolve_value_ref(r, ctx).ok_or_else(|| {
+        Some(r) => Some(eval::eval_text(r, ctx).map_err(|_| {
             anyhow::anyhow!(
                 "issuance.entropy '{r}' does not resolve — a constructor should capture it \
-                 with \"$inputs.<id>.issuance_entropy\""
+                 with \"{{$inputs.<id>.issuance_entropy}}\""
             )
         })?),
         None => ctx
@@ -3983,7 +3963,7 @@ fn resolve_issuance_entropy(
         .and_then(|v| v.get("issued_asset"))
         .and_then(|v| v.as_str())
     {
-        if let Some(expected) = eval::resolve_value_ref(expected_ref, ctx) {
+        if let Ok(expected) = eval::eval_text(expected_ref, ctx) {
             let derived = pset_builder::compute_asset_from_entropy(&entropy)?.to_string();
             anyhow::ensure!(
                 derived == expected,
@@ -4019,11 +3999,18 @@ fn apply_utxo_compile_params(
     let mut params = base.clone();
     let mut hints = base_hints.clone();
     for (simf_key, cp_ref) in cp_map {
-        // cp_ref is either a key into base compile_params (e.g. "LENDER_NFT_ASSET_ID")
-        // or a literal value (e.g. "1", "true"). Prefer lookup; fall back to literal.
-        let resolved = base.get(cp_ref).cloned().unwrap_or_else(|| cp_ref.clone());
+        // cp_ref is either a key into base compile_params, in braces
+        // (e.g. "{LENDER_NFT_ASSET_ID}"), or a literal value (e.g. "1", "true"). A name
+        // that is not a key is left as written, braces and all, so the compiler refuses
+        // it by name.
+        let Some(name) = eval::expression_in(cp_ref) else {
+            params.insert(simf_key.clone(), cp_ref.clone());
+            continue;
+        };
+        let name = name.strip_prefix("instance.").unwrap_or(name);
+        let resolved = base.get(name).cloned().unwrap_or_else(|| cp_ref.clone());
         params.insert(simf_key.clone(), resolved);
-        if let Some(ty) = base_hints.get(cp_ref.as_str()) {
+        if let Some(ty) = base_hints.get(name) {
             hints.insert(simf_key.clone(), ty.clone());
         }
     }
@@ -4032,23 +4019,27 @@ fn apply_utxo_compile_params(
 
 /// Resolve a witness `source.key` reference to a concrete pubkey hex for signing.
 ///
-/// Supports `params.NAME` (an action param — used when a covenant is keyed by a
-/// runtime value), plus the `$params.NAME` / `instance.NAME` forms that resolve
-/// against compile params / template fields. Anything else is returned verbatim
-/// and treated as a literal pubkey hex.
+/// Supports `{params.NAME}` (an action param — used when a covenant is keyed by a
+/// runtime value), plus the `{$params.NAME}` / `{instance.NAME}` forms that resolve
+/// against compile params / template fields. Anything not in braces is returned verbatim
+/// and treated as a literal pubkey hex, and so is an expression that does not resolve, so
+/// that the signer refuses it by name.
 fn resolve_witness_signing_key<'a>(
     key_ref: &'a str,
     action_params: &'a std::collections::HashMap<String, String>,
     compile_params: &'a std::collections::HashMap<String, String>,
 ) -> &'a str {
-    if let Some(name) = key_ref.strip_prefix("params.") {
+    let Some(expr) = eval::expression_in(key_ref) else {
+        return key_ref;
+    };
+    if let Some(name) = expr.strip_prefix("params.") {
         if let Some(v) = action_params.get(name) {
             return v.as_str();
         }
     }
-    if let Some(name) = key_ref
+    if let Some(name) = expr
         .strip_prefix("$params.")
-        .or_else(|| key_ref.strip_prefix("instance."))
+        .or_else(|| expr.strip_prefix("instance."))
     {
         if let Some(v) = compile_params.get(name) {
             return v.as_str();
@@ -4062,7 +4053,7 @@ fn resolve_witness_signing_key<'a>(
 ///
 /// Unlike the utxo_type form, each value here is resolved through the full
 /// expression context, so a covenant compile param can be driven by an action
-/// `param` or `arg` (e.g. `"PUB_KEY": "params.pubkey"`) rather than only by a
+/// `param` or `arg` (e.g. `"PUB_KEY": "{params.pubkey}"`) rather than only by a
 /// top-level compile param. The SimplicityHL type hint is carried from the
 /// referenced declaration — covenant compilation needs it to type the argument
 /// (many simf param names, e.g. `PUB_KEY`, are not inferable by convention).
@@ -4098,7 +4089,7 @@ fn resolve_utxo_site(
         let (compile_params, type_hints) = apply_site_compile_param_overrides(
             params,
             hints,
-            site.and_then(|s| s.get("compile_params")),
+            site.and_then(|s| s.get("simplicityhl.compile_params")),
             action,
             base_hints,
             ctx,
@@ -4115,8 +4106,13 @@ fn resolve_utxo_site(
     let eval_arg = |expr: &str| -> Result<String> { eval::resolve_site_arg(expr, ctx) };
     // Defaults are declared on the type, so they may only read instance scope: values
     // fixed when the contract was instantiated, identical at every site.
-    let eval_default = |expr: &str| -> Result<String> {
-        let expr = expr.trim();
+    let eval_default = |value: &str| -> Result<String> {
+        let expr = match eval::written(value.trim())? {
+            eval::Written::Literal(text) => {
+                return Ok(text.trim_matches(['"', '\'']).to_string());
+            }
+            eval::Written::Expression(expr) => expr,
+        };
         if let Some(key) = expr.strip_prefix("instance.") {
             return base_params.get(key).cloned().ok_or_else(|| {
                 anyhow::anyhow!("no instance field '{key}' — defaults may only read instance scope")
@@ -4129,7 +4125,7 @@ fn resolve_utxo_site(
                  instead (\"args\")"
             );
         }
-        Ok(expr.trim_matches(['"', '\'']).to_string())
+        anyhow::bail!("'{value}' is not something a default can read: only `{{instance.<name>}}`")
     };
 
     let (values, mut type_hints) = ut.bind_site_params(site, &eval_arg, &eval_default)?;
@@ -4139,7 +4135,12 @@ fn resolve_utxo_site(
     let mut compile_params = values.clone();
     if let Some(map) = ut.script.as_ref().map(|s| &s.compile_params) {
         for (simf_key, reference) in map {
-            let key = reference.trim();
+            let reference = reference.trim();
+            // Literal, as in the legacy form (`"ASSET_AMOUNT": "1"`).
+            let Some(key) = eval::expression_in(reference) else {
+                compile_params.insert(simf_key.clone(), reference.to_string());
+                continue;
+            };
             let key = key.strip_prefix("params.").unwrap_or(key);
             match values.get(key) {
                 Some(v) => {
@@ -4148,10 +4149,10 @@ fn resolve_utxo_site(
                         type_hints.insert(simf_key.clone(), h);
                     }
                 }
-                // Literal, as in the legacy form (`"ASSET_AMOUNT": "1"`).
-                None => {
-                    compile_params.insert(simf_key.clone(), key.to_string());
-                }
+                None => anyhow::bail!(
+                    "compile_params '{simf_key}' = '{reference}' names no param of this \
+                     utxo_type"
+                ),
             }
         }
     }
@@ -4201,17 +4202,22 @@ fn apply_site_compile_param_overrides(
                     .and_then(|defs| defs.get(k))
                     .map(|p| p.type_.clone())
             };
-        let hint = if let Some(k) = raw.strip_prefix("params.") {
-            param_type(&action.params, k)
-        } else if let Some(k) = raw.strip_prefix("instance.") {
-            base_hints.get(k).cloned()
-        } else if !raw.contains('.') {
-            base_hints
-                .get(raw)
-                .cloned()
-                .or_else(|| param_type(&action.params, raw))
-        } else {
-            None
+        let hint = match eval::expression_in(raw) {
+            None => None,
+            Some(expr) => {
+                if let Some(k) = expr.strip_prefix("params.") {
+                    param_type(&action.params, k)
+                } else if let Some(k) = expr.strip_prefix("instance.") {
+                    base_hints.get(k).cloned()
+                } else if !expr.contains('.') {
+                    base_hints
+                        .get(expr)
+                        .cloned()
+                        .or_else(|| param_type(&action.params, expr))
+                } else {
+                    None
+                }
+            }
         };
         if let Some(h) = hint {
             hints.insert(simf_key.clone(), h);
@@ -4298,7 +4304,9 @@ fn run_hook_block(
     input_id: Option<&str>,
 ) {
     for (target, spec) in &hook.set {
-        let Some(expr) = spec.as_expr() else {
+        // A string with no braces is the value itself.
+        let literal = spec.as_literal();
+        let Some(expr) = spec.as_expr().or(literal) else {
             println!(
                 "  {} hook set '{}' — only expression values run in a hook; \
                  tapleaf/simf_fn/wallet are rejected by `validate`.",
@@ -4311,6 +4319,7 @@ fn run_hook_block(
         // Within an input's own on_resolved, `asset` and `reissuance_token` resolve
         // to that input's computed issuance attrs, falling back to its UTXO fields.
         let value: Option<String> = match (input_id, expr.trim()) {
+            _ if literal.is_some() => literal.map(str::to_string),
             (Some(id), "asset") => ctx
                 .get_input_attr(id, "asset")
                 .map(str::to_string)
@@ -4359,6 +4368,12 @@ fn run_hook_block(
 // create_instance field evaluation
 // ---------------------------------------------------------------------------
 
+/// The field a tapleaf compute's param `value` names, when it is written as an expression:
+/// `X` for `{X}` or `{instance.X}`. `None` for a value that is not computed.
+fn tapleaf_param_name(value: &str) -> Option<&str> {
+    eval::expression_in(value).map(|name| name.strip_prefix("instance.").unwrap_or(name))
+}
+
 /// Resolve a `Tapleaf.extra_leaves` spec inside `create_instance` (task 11).
 /// Each leaf is the concatenation of its payload items; a typed value item's `value`
 /// resolves against the in-progress `fields` first (for sibling computed fields such as
@@ -4386,21 +4401,27 @@ fn resolve_create_instance_leaves(
                 }
                 serde_json::Value::Object(m) if m.contains_key("value") => {
                     let vref = m.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                    let key = vref
-                        .strip_prefix("instance.")
-                        .or_else(|| vref.strip_prefix("params."))
-                        .unwrap_or(vref);
-                    // A sibling computed field: only use the in-progress map (never a stale ctx value);
-                    // if not ready yet, defer.
-                    let resolved: String = if computed_field_names.contains(key) {
-                        fields.get(key)?.clone()
-                    } else {
-                        fields
-                            .get(key)
-                            .cloned()
-                            .or_else(|| ctx.get_compile_param(key).map(str::to_string))
-                            .or_else(|| ctx.get_param(key).map(str::to_string))
-                            .unwrap_or_else(|| vref.to_string())
+                    let resolved: String = match eval::expression_in(vref) {
+                        // Not an expression: the value itself.
+                        None => vref.to_string(),
+                        Some(expr) => {
+                            let key = expr
+                                .strip_prefix("instance.")
+                                .or_else(|| expr.strip_prefix("params."))
+                                .unwrap_or(expr);
+                            // A sibling computed field: only use the in-progress map (never
+                            // a stale ctx value); if not ready yet, defer.
+                            if computed_field_names.contains(key) {
+                                fields.get(key)?.clone()
+                            } else {
+                                fields
+                                    .get(key)
+                                    .cloned()
+                                    .or_else(|| ctx.get_compile_param(key).map(str::to_string))
+                                    .or_else(|| ctx.get_param(key).map(str::to_string))
+                                    .unwrap_or_else(|| vref.to_string())
+                            }
+                        }
                     };
                     match eval::encode_leaf_bytes(item, &resolved) {
                         Ok(b) => bytes.extend_from_slice(&b),
@@ -4456,7 +4477,12 @@ fn eval_create_instance_fields(
             let field_value = &ci.fields[*field_name];
 
             let value: Option<String> = match field_value {
-                ComputeSpec::Expr(expr) => {
+                // A string with no braces is the value itself.
+                ComputeSpec::Expr(written) if eval::expression_in(written).is_none() => {
+                    Some(written.clone())
+                }
+                ComputeSpec::Expr(written) => {
+                    let expr = eval::expression_in(written).unwrap_or(written);
                     // `$`-prefixed forms are direct STRING lookups; everything else falls
                     // through to eval_expr_str, which is arithmetic and returns a u64. That
                     // is why a 32-byte id has to arrive by a `$` form: an asset id is not a
@@ -4539,13 +4565,9 @@ fn eval_create_instance_fields(
                                     let mut resolved = std::collections::HashMap::new();
                                     let mut ok = true;
                                     for (k, p) in params {
-                                        let v = p.value.as_str();
-                                        let val = if v.parse::<u64>().is_ok()
-                                            || v == "true"
-                                            || v == "false"
-                                        {
-                                            p.value.clone()
-                                        } else {
+                                        // A value with no braces is the value itself
+                                        // (`"1"`, `"true"`); in braces it names a field.
+                                        let val = if let Some(v) = tapleaf_param_name(&p.value) {
                                             // If `v` names another field in this create_instance block,
                                             // only look in `fields` (the in-progress map) — never in ctx.
                                             // ctx may hold a stale value from the previously saved instance,
@@ -4574,6 +4596,8 @@ fn eval_create_instance_fields(
                                                     break;
                                                 }
                                             }
+                                        } else {
+                                            p.value.clone()
                                         };
                                         resolved.insert(k.clone(), val);
                                     }
@@ -4597,7 +4621,9 @@ fn eval_create_instance_fields(
                                     // then apply any inline type overrides.
                                     for (k, param) in params {
                                         if !hints.contains_key(k) {
-                                            if let Some(ty) = type_hints.get(param.value.as_str()) {
+                                            if let Some(ty) = tapleaf_param_name(&param.value)
+                                                .and_then(|name| type_hints.get(name))
+                                            {
                                                 hints.insert(k.clone(), ty.clone());
                                             }
                                         }
@@ -4657,17 +4683,23 @@ fn eval_create_instance_fields(
                         // instance field as much as on an action param: an instance that
                         // commits to a payout target commits to its hash.
                         crate::manifest::ParamCompute::ScriptHash { address } => {
-                            let key = address
-                                .strip_prefix("params.")
-                                .or_else(|| address.strip_prefix("instance."))
-                                .unwrap_or(address);
-                            let resolved = fields
-                                .get(key)
-                                .cloned()
-                                .or_else(|| eval::eval_destination_str(address, ctx))
-                                .unwrap_or_else(|| address.trim().to_string());
+                            let address = address.trim();
+                            let resolved = match eval::expression_in(address) {
+                                // Not an expression: the address itself.
+                                None => Some(address.to_string()),
+                                Some(expr) => {
+                                    let key = expr
+                                        .strip_prefix("params.")
+                                        .or_else(|| expr.strip_prefix("instance."))
+                                        .unwrap_or(expr);
+                                    fields
+                                        .get(key)
+                                        .cloned()
+                                        .or_else(|| eval::eval_destination_str(address, ctx).ok())
+                                }
+                            };
                             // `None` defers to a later pass, same as an unresolved leaf ref.
-                            crate::wallet::script_hash_of_address(&resolved).ok()
+                            resolved.and_then(|a| crate::wallet::script_hash_of_address(&a).ok())
                         }
                         crate::manifest::ParamCompute::SimfFn { .. } => {
                             // SimfFn is only valid on action params, not create_instance fields.
@@ -4677,7 +4709,7 @@ fn eval_create_instance_fields(
                             // A hook fills a PARAM, not an instance field. If a hook produced
                             // this value, name the param it wrote: "$params.NAME".
                             println!(
-                                "  {} create_instance field '{}' cannot be computed by a hook — reference the param the hook set (e.g. \"$params.NAME\"), or read the input directly (\"$inputs.<id>.issued_asset\").",
+                                "  {} create_instance field '{}' cannot be computed by a hook — reference the param the hook set (e.g. \"{{$params.NAME}}\"), or read the input directly (\"{{$inputs.<id>.issued_asset}}\").",
                                 style("[error]").red(), field_name
                             );
                             None
@@ -4687,7 +4719,7 @@ fn eval_create_instance_fields(
                             // an instance field must be reproducible from the manifest, so a
                             // constructor writes the already-resolved param, not the source.
                             println!(
-                                "  {} create_instance field '{}' cannot compute from the wallet —                                  reference the resolved param instead (e.g. \"$params.NAME\").",
+                                "  {} create_instance field '{}' cannot compute from the wallet —                                  reference the resolved param instead (e.g. \"{{$params.NAME}}\").",
                                 style("[error]").red(), field_name
                             );
                             None
@@ -4834,7 +4866,7 @@ impl UtxoDeriver {
         }
         let site = serde_json::json!({
             "utxo_type": utxo_type,
-            "args": args.keys().map(|k| (k.clone(), serde_json::Value::String(format!("params.{k}")))).collect::<serde_json::Map<_, _>>(),
+            "args": args.keys().map(|k| (k.clone(), serde_json::Value::String(format!("{{params.{k}}}")))).collect::<serde_json::Map<_, _>>(),
         });
         // Neither scope reads the action without site compile_params, which this site has
         // none of; any of the template's actions will do.
@@ -5054,7 +5086,8 @@ pub fn run_headless(
     })
 }
 
-/// Refuse a run whose target cannot provide what the manifest declares in `requires`.
+/// Refuse a run whose target cannot provide the extensions the manifest lists in
+/// `requires`, or uses without listing.
 ///
 /// The counterpart to `validate`'s static check. That one asks "could this manifest ever
 /// run on this chain"; this one asks "will it run here, now, against this node" — a
@@ -5081,16 +5114,36 @@ fn check_target_capabilities(manifest: &Manifest, bound: &crate::target::Target)
         );
     }
 
+    // This build cannot act on a proprietary extension's fields: they are removed when
+    // the manifest is loaded. Running anyway would build a transaction that ignores them,
+    // so no configuration can vouch for one. Asserting a proprietary extension in the
+    // config is only good for one that adds no fields.
+    if let Some(ext) = manifest.uses.iter().find(|c| !c.is_core()) {
+        anyhow::bail!(
+            "this manifest has fields of the proprietary extension '{ext}' (keys starting \
+             `{ext}.`), which this wallet does not implement and would ignore. It cannot \
+             run this manifest."
+        );
+    }
+
+    // What is listed, and what is used whether or not it is listed: `validate` reports an
+    // unlisted extension, but a run must not depend on `validate` having been run.
+    let needed: crate::chain::Capabilities = manifest
+        .requires
+        .iter()
+        .chain(manifest.uses.iter())
+        .cloned()
+        .collect();
     let activation = cfg.activation(target)?;
     let provided = target.capabilities(&activation);
-    let missing = manifest.requires.missing_from(&provided);
+    let missing = needed.missing_from(&provided);
     if missing.is_empty() {
         return Ok(());
     }
 
     let mut msg = format!(
-        "network '{target}' cannot provide what this manifest requires ({}):",
-        manifest.requires.describe()
+        "network '{target}' cannot provide the extensions this manifest needs ({}):",
+        needed.describe()
     );
     for cap in &missing {
         msg.push_str(&format!("\n  - {cap}: {}", cap.unsupported_hint()));
@@ -5105,8 +5158,8 @@ fn check_target_capabilities(manifest: &Manifest, bound: &crate::target::Target)
     }
     if missing.iter().any(|c| !c.is_core()) {
         msg.push_str(
-            "\n\nNamespaced capabilities are satisfied only by listing them in the wallet \
-             config's `extra_capabilities`.",
+            "\n\nA proprietary extension is satisfied only by listing it in the wallet \
+             config's `extra_capabilities`, and only if it adds no fields.",
         );
     }
     anyhow::bail!(msg)
@@ -5536,9 +5589,9 @@ mod tests {
         let time = |v| encode_lock_time(&LockTime::Time(v), &ctx);
         let height = |v| encode_lock_time(&LockTime::Height(v), &ctx);
 
-        assert_eq!(time(json!("params.T - 300")).unwrap(), 1_799_999_700);
+        assert_eq!(time(json!("{params.T - 300}")).unwrap(), 1_799_999_700);
         assert_eq!(height(json!(2_670_000)).unwrap(), 2_670_000);
-        assert!(height(json!("params.T")).is_err());
+        assert!(height(json!("{params.T}")).is_err());
         assert!(time(json!(2_670_000)).is_err());
         assert!(time(json!(5_000_000_000u64)).is_err());
     }
@@ -5559,12 +5612,12 @@ mod tests {
             .iter()
             .map(|confidential| {
                 let extra = match confidential {
-                    Some(v) => format!(r#", "confidential": {v}"#),
+                    Some(v) => format!(r#", "liquid.confidential": {v}"#),
                     None => String::new(),
                 };
                 Manifest::from_json_str(&format!(
-                    r#"{{ "manifest_version": "0.3.0", "protocol": "t", "actions": {{ "A": {{ "outputs": [
-                         {{ "id": "o0", "amount_sat": "1", "destination": "params.a"{extra} }} ] }} }} }}"#
+                    r#"{{ "manifest_version": "0.4.0", "protocol": "t", "actions": {{ "A": {{ "outputs": [
+                         {{ "id": "o0", "amount_sat": "1", "destination": "{{params.a}}"{extra} }} ] }} }} }}"#
                 ))
                 .expect("manifest should parse")
             })
@@ -5603,9 +5656,9 @@ mod tests {
 
     fn broadcast_fixture(dir_name: &str) -> (Manifest, std::path::PathBuf) {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
                  "actions": { "A": {
-                   "on_post_broadcast": { "set": { "instance.RAN": "1 + 1" } }
+                   "on_post_broadcast": { "set": { "instance.RAN": "{1 + 1}" } }
                  } } }"#,
         )
         .expect("manifest should parse");
@@ -5703,15 +5756,15 @@ mod tests {
     #[test]
     fn closed_utxo_type_resolves_each_site_independently() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
                  "actions": { "A": { "params": { "claim": { "type": "bytes32" } } } },
                  "utxo_types": { "prize": {
-                   "description": "d",
+                   "$description": "d",
                    "params": { "STATE": { "type": "bytes32",
                                           "default": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" } },
-                   "script": { "type": "simplicity", "source": "./x.simf",
+                   "simplicityhl.script": { "source": "./x.simf",
                      "extra_leaves": [ { "type": "tapdata",
-                       "payload": [ { "value": "params.STATE", "type": "bytes32" } ] } ] } } } }"#,
+                       "payload": [ { "value": "{params.STATE}", "type": "bytes32" } ] } ] } } } }"#,
         )
         .expect("manifest should parse");
         let ut = manifest.utxo_type("prize").unwrap();
@@ -5728,7 +5781,7 @@ mod tests {
 
         // Site 2 binds the action's param → a different leaf, hence a different address.
         let claiming =
-            serde_json::json!({ "utxo_type": "prize", "args": { "STATE": "params.claim" } });
+            serde_json::json!({ "utxo_type": "prize", "args": { "STATE": "{params.claim}" } });
         let b = resolve_utxo_site(ut, Some(&claiming), &base, &base, action, &ctx).unwrap();
         assert_eq!(b.leaf_payloads, vec![vec![0x11u8; 32]]);
         assert_ne!(a.leaf_payloads, b.leaf_payloads);
@@ -5742,7 +5795,7 @@ mod tests {
 
         // An unbound arg naming an action param that does not exist fails here, rather
         // than being encoded as the string "params.nope".
-        let bad = serde_json::json!({ "utxo_type": "prize", "args": { "STATE": "params.nope" } });
+        let bad = serde_json::json!({ "utxo_type": "prize", "args": { "STATE": "{params.nope}" } });
         let err = resolve_utxo_site(ut, Some(&bad), &base, &base, action, &ctx).unwrap_err();
         assert!(err.to_string().contains("params.nope"), "{err}");
     }
@@ -5751,19 +5804,19 @@ mod tests {
     #[test]
     fn closed_utxo_type_cannot_read_action_scope() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
                  "actions": { "A": { "params": { "claim": { "type": "bytes32" } } } },
                  "utxo_types": {
                    "leaky_leaf": {
-                     "description": "d",
+                     "$description": "d",
                      "params": {},
-                     "script": { "type": "simplicity", "source": "./x.simf",
+                     "simplicityhl.script": { "source": "./x.simf",
                        "extra_leaves": [ { "type": "tapdata",
-                         "payload": [ { "value": "params.claim", "type": "bytes32" } ] } ] } },
+                         "payload": [ { "value": "{params.claim}", "type": "bytes32" } ] } ] } },
                    "leaky_default": {
-                     "description": "d",
-                     "params": { "S": { "type": "bytes32", "default": "params.claim" } },
-                     "script": { "type": "simplicity", "source": "./x.simf" } } } }"#,
+                     "$description": "d",
+                     "params": { "S": { "type": "bytes32", "default": "{params.claim}" } },
+                     "simplicityhl.script": { "source": "./x.simf" } } } }"#,
         )
         .unwrap();
         let action = &manifest.actions["A"];
@@ -5833,7 +5886,7 @@ mod tests {
     #[test]
     fn declared_inputs_that_never_reach_the_pset_are_detected() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": { "inputs": [
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": { "inputs": [
                  { "id": "contest_in", "utxo_source": "prize_covenant" },
                  { "id": "fees_in",    "utxo_source": "wallet" } ] } } }"#,
         )
@@ -5892,11 +5945,11 @@ mod tests {
     #[test]
     fn change_outputs_are_never_skipped_for_a_missing_amount() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": { "outputs": [
-                 { "id": "change_out",   "asset": "lbtc", "destination": "change" },
-                 { "id": "opt_change",   "asset": "lbtc", "destination": "change", "optional": true },
-                 { "id": "opt_wallet",   "asset": "lbtc", "destination": "wallet", "optional": true },
-                 { "id": "plain_wallet", "asset": "lbtc", "destination": "wallet" } ] } } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": { "outputs": [
+                 { "id": "change_out",   "liquid.asset": "lbtc", "destination": "change" },
+                 { "id": "opt_change",   "liquid.asset": "lbtc", "destination": "change", "optional": true },
+                 { "id": "opt_wallet",   "liquid.asset": "lbtc", "destination": "wallet", "optional": true },
+                 { "id": "plain_wallet", "liquid.asset": "lbtc", "destination": "wallet" } ] } } }"#,
         )
         .expect("manifest should parse");
         let outputs = manifest.actions["A"].outputs.as_deref().unwrap();
@@ -5992,14 +6045,13 @@ mod tests {
 
         let mut cp_map: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
-        cp_map.insert("ASSET_ID".to_string(), "LENDER_NFT_ASSET_ID".to_string()); // key reference
+        cp_map.insert("ASSET_ID".to_string(), "{LENDER_NFT_ASSET_ID}".to_string()); // key reference
         cp_map.insert("ASSET_AMOUNT".to_string(), "1".to_string()); // literal
         cp_map.insert("WITH_ASSET_BURN".to_string(), "true".to_string()); // literal
 
         let ut = UtxoType {
             description: "test".to_string(),
             script: Some(UtxoScript {
-                type_: "simplicity".to_string(),
                 source: None,
                 source_hash: None,
                 simplicity_hl_version: None,
@@ -6041,9 +6093,9 @@ mod tests {
         use std::collections::HashMap;
 
         let action: crate::manifest::Action = serde_json::from_value(serde_json::json!({
-            "description": "Pay",
+            "$description": "Pay",
             "params": {
-                "pubkey": { "type": "pubkey", "description": "recipient key" }
+                "pubkey": { "type": "pubkey", "$description": "recipient key" }
             }
         }))
         .expect("deserialize action");
@@ -6053,7 +6105,7 @@ mod tests {
         ctx.set_param("pubkey", key);
 
         let base_hints: HashMap<String, String> = HashMap::new();
-        let overrides = serde_json::json!({ "PUB_KEY": "params.pubkey" });
+        let overrides = serde_json::json!({ "PUB_KEY": "{params.pubkey}" });
 
         let (params, hints) = apply_site_compile_param_overrides(
             HashMap::new(),
@@ -6086,13 +6138,13 @@ mod tests {
 
         // action param (the p2pk runtime-key case)
         assert_eq!(
-            resolve_witness_signing_key("params.pubkey", &action_params, &compile_params),
+            resolve_witness_signing_key("{params.pubkey}", &action_params, &compile_params),
             "aa11"
         );
         // compile-param forms (as used by the lending example)
         assert_eq!(
             resolve_witness_signing_key(
-                "$params.BORROWER_PUB_KEY",
+                "{$params.BORROWER_PUB_KEY}",
                 &action_params,
                 &compile_params
             ),
@@ -6100,7 +6152,7 @@ mod tests {
         );
         assert_eq!(
             resolve_witness_signing_key(
-                "instance.BORROWER_PUB_KEY",
+                "{instance.BORROWER_PUB_KEY}",
                 &action_params,
                 &compile_params
             ),
@@ -6110,11 +6162,11 @@ mod tests {
         // resolved — it falls through as a literal like any other unrecognised string.
         assert_eq!(
             resolve_witness_signing_key(
-                "compile_params.BORROWER_PUB_KEY",
+                "{compile_params.BORROWER_PUB_KEY}",
                 &action_params,
                 &compile_params
             ),
-            "compile_params.BORROWER_PUB_KEY"
+            "{compile_params.BORROWER_PUB_KEY}"
         );
         // unknown / literal passes through verbatim
         assert_eq!(
@@ -6129,7 +6181,7 @@ mod tests {
         use std::collections::HashMap;
 
         let action: crate::manifest::Action =
-            serde_json::from_value(serde_json::json!({ "description": "x" })).expect("action");
+            serde_json::from_value(serde_json::json!({ "$description": "x" })).expect("action");
         let ctx = ExecutionContext::new();
         let overrides = serde_json::json!({ "COUNT": "7" });
 
@@ -6177,12 +6229,12 @@ mod tests {
 
         let mut fields = BTreeMap::new();
         for (name, expr) in [
-            ("YES_TOKEN_ASSET", "$inputs.yes_defining_in.issued_asset"),
+            ("YES_TOKEN_ASSET", "{$inputs.yes_defining_in.issued_asset}"),
             (
                 "YES_REISSUANCE_TOKEN",
-                "$inputs.yes_defining_in.reissuance_token",
+                "{$inputs.yes_defining_in.reissuance_token}",
             ),
-            ("SPENT_ASSET", "$inputs.yes_defining_in.asset"),
+            ("SPENT_ASSET", "{$inputs.yes_defining_in.asset}"),
         ] {
             fields.insert(name.to_string(), ComputeSpec::Expr(expr.to_string()));
         }
@@ -6221,12 +6273,16 @@ mod tests {
         for (k, v) in extra.as_object().unwrap() {
             iss[k] = v.clone();
         }
-        serde_json::from_value(serde_json::json!({
+        // Deserializing an `Input` alone skips the manifest's load step, which is what
+        // turns `issuance.reissue` into the field the engine reads. Set that field as the
+        // load step would.
+        let mut input: crate::manifest::Input = serde_json::from_value(serde_json::json!({
             "id": "yes_reissuance_in",
-            "utxo_source": "wallet",
-            "issuance": iss
+            "utxo_source": "wallet"
         }))
-        .expect("test input should deserialize")
+        .expect("test input should deserialize");
+        input.issuance = Some(iss);
+        input
     }
 
     /// The entropy that mints the real testnet market's YES asset, and the asset id it
@@ -6242,7 +6298,8 @@ mod tests {
         let mut ctx = ExecutionContext::new();
         ctx.set_compile_param("YES_ISSUANCE_ENTROPY", YES_ENTROPY);
 
-        let inp = reissue_input(serde_json::json!({ "entropy": "instance.YES_ISSUANCE_ENTROPY" }));
+        let inp =
+            reissue_input(serde_json::json!({ "entropy": "{instance.YES_ISSUANCE_ENTROPY}" }));
         let entropy = resolve_issuance_entropy(&inp, &ctx)
             .expect("should resolve")
             .expect("should be present");
@@ -6262,8 +6319,8 @@ mod tests {
         ctx.set_compile_param("YES_TOKEN_ASSET", YES_ASSET);
 
         let inp = reissue_input(serde_json::json!({
-            "entropy": "instance.YES_ISSUANCE_ENTROPY",
-            "issued_asset": "instance.YES_TOKEN_ASSET"
+            "entropy": "{instance.YES_ISSUANCE_ENTROPY}",
+            "issued_asset": "{instance.YES_TOKEN_ASSET}"
         }));
         let err = resolve_issuance_entropy(&inp, &ctx).expect_err("reversed entropy must fail");
         assert!(
@@ -6311,7 +6368,7 @@ mod tests {
         // Distinct from "absent": the manifest named a value and it was not there, which
         // is a broken manifest rather than a missing instance field.
         let ctx = ExecutionContext::new();
-        let inp = reissue_input(serde_json::json!({ "entropy": "instance.NOT_SET" }));
+        let inp = reissue_input(serde_json::json!({ "entropy": "{instance.NOT_SET}" }));
         let err = resolve_issuance_entropy(&inp, &ctx).expect_err("should error");
         assert!(
             err.to_string().contains("does not resolve"),
@@ -6351,7 +6408,7 @@ mod tests {
         let mut fields = BTreeMap::new();
         fields.insert(
             "MY_KEY".to_string(),
-            ComputeSpec::Expr("$params.MY_KEY".to_string()),
+            ComputeSpec::Expr("{$params.MY_KEY}".to_string()),
         );
         let ci = InstanceCreate { fields };
 
@@ -6971,7 +7028,7 @@ mod tests {
         let mut ctx = ExecutionContext::new();
         ctx.set_compile_param("CURRENT_DEBT", "2000");
         let item = serde_json::json!({
-            "value": "instance.CURRENT_DEBT", "type": "u64", "endian": "be", "pad_to": 32, "align": "right"
+            "value": "{instance.CURRENT_DEBT}", "type": "u64", "endian": "be", "pad_to": 32, "align": "right"
         });
         let bytes = crate::eval::encode_leaf_value(&item, &ctx).expect("encode leaf");
         let mut expect = vec![0u8; 32];

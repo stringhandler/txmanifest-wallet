@@ -64,7 +64,7 @@ broadcast.
 `"{inputs.funding.amount_sat - fee}"`. A string with no brace is literal text. The
 language is a small profile of CEL over unsigned 64-bit integers, part of the core,
 specified in [`expressions.md`](expressions.md). It replaces what was called SWEL. The
-engine has not been switched to it yet; see
+engine reads the braces, but has not been switched to the profile inside them; see
 [decision 0006](decisions/0006-expressions.md).
 
 **Template.** Text with expressions set into it, each in its own braces: an action's

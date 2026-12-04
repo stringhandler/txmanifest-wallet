@@ -97,30 +97,27 @@ pub fn format_amount(base_units: u64, precision: u8) -> String {
 // Screen 1 — action summary
 // ---------------------------------------------------------------------------
 
-/// Interpolate a `{ref}` / `{ref:symbol}` template against the context.
+/// Interpolate an `{expression}` / `{expression:symbol}` template against the context.
 ///
 /// - `{instance.X}` → the resolved value verbatim.
 /// - `{instance.X:symbol}` → the asset symbol for the id/label `instance.X`
 ///   resolves to.
 ///
-/// Unresolvable references are left as their literal `{...}` text so authoring
-/// mistakes are visible rather than silently blank.
+/// The braces mean what they mean in a value (`"{instance.X}"`), except that here they
+/// stand inside text. An expression that does not evaluate is left as its literal `{...}`
+/// text so authoring mistakes are visible rather than silently blank; `validate` refuses
+/// the ones it can see without running anything.
 pub fn interpolate(template: &str, ctx: &ExecutionContext) -> String {
+    use eval::TemplatePart;
     let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else {
-            // No closing brace — emit the remainder verbatim.
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let token = &after[..close];
-        out.push_str(&resolve_token(token, ctx).unwrap_or_else(|| format!("{{{token}}}")));
-        rest = &after[close + 1..];
+    for part in eval::template_parts(template) {
+        match part {
+            TemplatePart::Text(text) => out.push_str(text),
+            TemplatePart::Expression(token) => {
+                out.push_str(&resolve_token(token, ctx).unwrap_or_else(|| format!("{{{token}}}")))
+            }
+        }
     }
-    out.push_str(rest);
     out
 }
 
@@ -137,19 +134,11 @@ fn resolve_token(token: &str, ctx: &ExecutionContext) -> Option<String> {
     }
 }
 
-/// Resolve a context reference (`instance.X`, `params.X`, `input.field`, …).
-/// Returns `None` when the reference doesn't resolve (rather than the literal),
-/// so callers can flag authoring mistakes.
+/// Evaluate what stands between a template's braces: a name (`instance.X`, `params.X`,
+/// `inputs.<id>.<field>`) or arithmetic on names. Returns `None` when it does not
+/// evaluate, so callers can flag authoring mistakes.
 fn resolve_ref(reference: &str, ctx: &ExecutionContext) -> Option<String> {
-    let resolved =
-        eval::eval_asset_label(&serde_json::Value::String(reference.to_string()), ctx).ok()?;
-    // `eval_asset_label` echoes unknown refs back as a literal; treat an
-    // unchanged echo of a `namespace.key` reference as "unresolved".
-    if resolved == reference && reference.contains('.') {
-        None
-    } else {
-        Some(resolved)
-    }
+    eval::resolve_value_ref(reference, ctx).or_else(|| eval::eval_expr_str(reference, ctx).ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -592,10 +581,10 @@ fn output_bucket(output: &Output, ctx: &ExecutionContext) -> String {
     match &*output.destination {
         serde_json::Value::String(s) if s == "wallet" || s == "change" => WALLET_BUCKET.into(),
         serde_json::Value::String(other) => {
-            // A `params.X` / `instance.X` destination resolves to an address.
+            // A `{params.X}` / `{instance.X}` destination resolves to an address.
             match eval::eval_destination_str(other, ctx) {
-                Some(addr) => format!("address {}", short(&addr)),
-                None => other.clone(),
+                Ok(addr) if eval::is_reference(other) => format!("address {}", short(&addr)),
+                _ => other.clone(),
             }
         }
         serde_json::Value::Object(m) => {
@@ -907,14 +896,14 @@ mod tests {
     #[test]
     fn a_rangeproof_message_stays_with_its_output() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.1", "protocol": "t", "requires": ["embed"],
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "requires": ["embed"],
                  "actions": { "A": {
-                   "inputs": [ { "id": "in", "utxo_source": "wallet", "asset": "lbtc",
+                   "inputs": [ { "id": "in", "utxo_source": "wallet", "liquid.asset": "lbtc",
                                  "amount_sat": "5000" } ],
                    "outputs": [
-                     { "id": "note", "destination": "wallet", "asset": "lbtc",
-                       "amount_sat": "1000", "rangeproof_embed": "to myself" },
-                     { "id": "change", "destination": "change", "asset": "lbtc" } ] } } }"#,
+                     { "id": "note", "destination": "wallet", "liquid.asset": "lbtc",
+                       "amount_sat": "1000", "embed.rangeproof": "to myself" },
+                     { "id": "change", "destination": "change", "liquid.asset": "lbtc" } ] } } }"#,
         )
         .expect("manifest should parse");
         let buckets = build_net_effect(&manifest.actions["A"], &ExecutionContext::new(), Some(100));
