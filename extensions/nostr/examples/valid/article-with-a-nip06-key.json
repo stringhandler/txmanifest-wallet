@@ -1,0 +1,24 @@
+{
+  "$comment": "A long-form article, signed with a NIP-06 key.",
+  "manifest_version": "0.4.0",
+  "protocol": "article-with-a-nip06-key",
+  "requires": ["embed", "nostr"],
+  "actions": {
+    "Publish": {
+      "allow_change": true,
+      "params": { "body": { "type": "string" } },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "amount_sat": { "min_amount": "1000" } }
+      ],
+      "outputs": [
+        { "id": "article", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "nostr.event": {
+            "kind": 30023,
+            "content": "{params.body}",
+            "tags": [["d", "first-post"], ["title", "First post"]],
+            "sign_with": "m/44h/1237h/0h/0/0"
+          } } }
+      ]
+    }
+  }
+}

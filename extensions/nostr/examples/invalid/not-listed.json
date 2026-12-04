@@ -1,0 +1,16 @@
+{
+  "$comment": "Listing `embed` does not list `nostr`: a wallet can write a message into a rangeproof without having a nostr signer.",
+  "$txm::expect": "uses the 'nostr' extension but does not list it",
+  "manifest_version": "0.4.0",
+  "protocol": "not-listed",
+  "requires": ["embed"],
+  "actions": {
+    "Post": {
+      "outputs": [
+        { "id": "post", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "nostr.event": { "content": "hi" } } },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

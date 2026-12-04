@@ -1,0 +1,16 @@
+{
+  "$comment": "Only kinds 1 and 30023 may be signed. Kind 0 rewrites a profile, which a payment screen cannot make clear.",
+  "$txm::expect": "may not be signed from a manifest",
+  "manifest_version": "0.4.0",
+  "protocol": "kind-not-allowed",
+  "requires": ["embed", "nostr"],
+  "actions": {
+    "Post": {
+      "outputs": [
+        { "id": "post", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "nostr.event": { "kind": 0, "content": "hi" } } },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

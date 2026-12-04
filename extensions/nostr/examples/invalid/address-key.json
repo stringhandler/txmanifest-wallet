@@ -1,0 +1,16 @@
+{
+  "$comment": "Only the wallet's general key or a NIP-06 key may sign. A manifest must not be able to publish the key behind one of the wallet's addresses as a nostr identity.",
+  "$txm::expect": "unknown signing key",
+  "manifest_version": "0.4.0",
+  "protocol": "address-key",
+  "requires": ["embed", "nostr"],
+  "actions": {
+    "Post": {
+      "outputs": [
+        { "id": "post", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "nostr.event": { "content": "hi", "sign_with": "m/84h/1776h/0h/0/0" } } },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}
