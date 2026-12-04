@@ -17,7 +17,8 @@ semver requirement in the syntax of SimplicityHL's `simc` directive: `"0.7.1"` m
 hex>"`. See [decision 0001](decisions/0001-program-pinning.md).
 
 **Core.** The part of the format every wallet implements: a transaction in one coin with
-visible amounts. Its fields have no prefix. See
+visible amounts, and the [expressions](expressions.md) its values are written in. Its
+fields have no prefix. See
 [decision 0002](decisions/0002-extensions.md).
 
 **Contract template.** A reusable contract definition under `contract_templates`: typed
@@ -59,8 +60,11 @@ references can name.
 **State.** The on-chain UTXOs a contract instance currently holds, as recorded after each
 broadcast.
 
-**SWEL.** The expression language used inside manifests for amounts, references and
-conditions (`params.amount_sat`, `vault_in.amount_sat - fee`). Not yet formally specified.
+**Expression.** A value a manifest computes, such as `inputs.funding.amount_sat - fee`.
+The language is a small profile of CEL over unsigned 64-bit integers, part of the core,
+specified in [`expressions.md`](expressions.md). It replaces what was called SWEL. The
+engine has not been switched to it yet; see
+[decision 0006](decisions/0006-expressions.md).
 
 **UTXO type.** A kind of output a manifest's actions create or spend, under `utxo_types`;
 for a covenant, the program that locks it.
