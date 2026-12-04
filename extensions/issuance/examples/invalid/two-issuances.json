@@ -1,0 +1,16 @@
+{
+  "$comment": "An input carries one issuance.",
+  "$txm::expect": "one issuance",
+  "manifest_version": "0.4.0",
+  "protocol": "two-issuances",
+  "requires": ["issuance"],
+  "actions": {
+    "Mint": {
+      "inputs": [
+        { "id": "in", "utxo_source": "wallet",
+          "issuance.new": { "asset_amount_sat": "1", "inflation_amount_sat": "0" },
+          "issuance.reissue": { "asset_amount_sat": "1", "entropy": "{instance.E}" } }
+      ]
+    }
+  }
+}
