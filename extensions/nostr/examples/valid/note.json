@@ -1,0 +1,24 @@
+{
+  "$comment": "A text note signed with the wallet's general key. The event sits in `embed.rangeproof`, so `embed` is listed beside `nostr`.",
+  "manifest_version": "0.4.0",
+  "protocol": "note",
+  "requires": ["embed", "nostr"],
+  "actions": {
+    "Post": {
+      "allow_change": true,
+      "params": { "content": { "type": "string" } },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "amount_sat": { "min_amount": "1000" } }
+      ],
+      "outputs": [
+        { "id": "post", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "nostr.event": {
+            "kind": 1,
+            "content": "{params.content}",
+            "tags": [["t", "liquid"]],
+            "sign_with": "wallet"
+          } } }
+      ]
+    }
+  }
+}

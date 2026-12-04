@@ -1,0 +1,16 @@
+{
+  "$comment": "`nostr` is built on `embed` but does not list it. The event sits in `embed.rangeproof`, so the manifest lists `embed` by name.",
+  "$txm::expect": "uses the 'embed' extension but does not list it",
+  "manifest_version": "0.4.0",
+  "protocol": "embed-not-listed",
+  "requires": ["nostr"],
+  "actions": {
+    "Post": {
+      "outputs": [
+        { "id": "post", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "nostr.event": { "content": "hi" } } },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "$id": "https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/extensions/nostr/schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "NostrEmbed": {
+      "additionalProperties": false,
+      "description": "The unsigned fields of a nostr event to embed, plus which wallet key signs it.\n\nThe engine fills in `pubkey`, `id` and `sig`, so what reaches the chain is a complete NIP-01 event that a relay will accept: authorship survives the trip, and a bridge that republishes it is only a transport — it cannot forge events on this author's behalf.\n\nThe signature is made by a key this wallet derives, so the manifest never carries a secret. `sign_with` names it: `\"wallet\"` (the general signing key, the default, whose x-only pubkey `tx-manifest-wallet info` prints) or a NIP-06 path, `m/44h/1237h/<account>h/0/0`. No other path is accepted: a manifest must not be able to publish, as a nostr identity, the key behind one of the wallet's own addresses.\n\nOnly the kinds in [`NostrEmbed::KINDS`] may be signed. An event is signed on a manifest's say-so, and a kind that rewrites a profile, a contact list or deletes other events is not something a payment screen can make legible.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
+      "properties": {
+        "$comment": {
+          "description": "Documentation only; ignored by the engine.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Event content: text, or an expression in braces (`\"{params.X}\"`) that gives it.",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Unix seconds. Defaults to the moment the transaction is built. Pin it only when a reproducible event id matters, since it is part of what the id commits to."
+        },
+        "kind": {
+          "description": "Event kind: 1 (a text note, the default) or 30023 (a long-form article).",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sign_with": {
+          "description": "Which wallet key signs: `\"wallet\"` (default) or a NIP-06 path such as `\"m/44h/1237h/0h/0/0\"`. May be a reference resolving to one of those.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Event tags, each an array of strings whose first element is the tag name — `[[\"t\", \"liquid\"], [\"e\", \"<event id>\"]]`. Every element is reference-resolved.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "RangeproofEmbed": {
+      "description": "What `nostr` adds to `RangeproofEmbed`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "nostr.event": {
+              "$ref": "#/definitions/NostrEmbed"
+            }
+          },
+          "required": [
+            "nostr.event"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "description": "The fields the `nostr` extension adds to a manifest. Each entry of `definitions` is either what the extension adds to the definition of that name, or a type those additions use. To validate a whole manifest, use https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/schema/txmanifest.full.schema.json.",
+  "title": "txmanifest extension: nostr",
+  "x-depends-on": [
+    "embed"
+  ]
+}
