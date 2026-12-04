@@ -7,6 +7,8 @@ format's terms and design decisions are recorded here.
 - [`format-changelog.md`](format-changelog.md): changes to the manifest format, by
   `manifest_version`.
 - [`decisions/`](decisions): one record per settled design decision, numbered in order.
+- [`../extensions/`](../extensions): one folder per optional part of the format, each
+  with its specification, its JSON Schema and its example manifests.
 
 ## Decision records
 
