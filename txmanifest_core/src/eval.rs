@@ -11,21 +11,68 @@ use simplicityhl::value::ValueConstructible;
 
 use crate::context::ExecutionContext;
 
+pub use txmanifest_expr::Written;
+
+/// How a string is written in a field that may be computed: `{X}` is the expression `X`,
+/// and a string with no brace in it is literal text. A brace anywhere else is an error.
+///
+/// This is the one rule for every such field (`docs/expressions.md`, "Where expressions
+/// appear"). Nothing is decided by what the string looks like: `params.dest` without
+/// braces is the text `params.dest`.
+///
+/// What goes inside the braces is still read by this engine's older evaluator, which
+/// allows more than the specified profile does. That is why the two checks the profile's
+/// parser would make at the braces are made here.
+pub fn written(text: &str) -> Result<Written<'_>> {
+    match txmanifest_expr::written(text) {
+        Ok(Written::Expression("")) => bail!("'{text}' has no expression in its braces"),
+        Ok(Written::Expression(expr)) if expr != expr.trim() => {
+            bail!("'{text}': an expression has no space next to its braces")
+        }
+        Ok(written) => Ok(written),
+        Err(e) => bail!("'{text}': {e}"),
+    }
+}
+
+/// The expression a string holds, when it is written as one: `params.x` for `{params.x}`.
+pub fn expression_in(text: &str) -> Option<&str> {
+    match written(text) {
+        Ok(Written::Expression(expr)) => Some(expr),
+        _ => None,
+    }
+}
+
+/// The expression a string was written as, put back in its braces for a message.
+fn braced(expr: &str) -> String {
+    format!("{{{expr}}}")
+}
+
 /// Evaluate an expression string (arithmetic formula) and return the result as a String.
 /// Used for action params with a `formula` field so they can be auto-computed.
 pub fn eval_expr_str(expr: &str, ctx: &ExecutionContext) -> Result<String> {
     Ok(eval_expr(expr, ctx)?.to_string())
 }
 
-/// Evaluate an `amount_sat` JSON value → concrete u64.
-/// Handles: null (→ 0), number literals, single variable references, arithmetic expressions.
+/// Evaluate a field that holds an integer, such as `amount_sat` → concrete u64.
+///
+/// Handles null (→ 0), a JSON number, a string of digits, and an expression in braces.
+/// Any other string is an error: an expression is never recognised by its shape.
 pub fn eval_amount(value: &serde_json::Value, ctx: &ExecutionContext) -> Result<u64> {
     match value {
         serde_json::Value::Null => Ok(0),
         serde_json::Value::Number(n) => n
             .as_u64()
             .ok_or_else(|| anyhow::anyhow!("amount_sat number is not a valid u64: {n}")),
-        serde_json::Value::String(s) => eval_expr(s.trim(), ctx),
+        serde_json::Value::String(s) => match written(s)? {
+            Written::Expression(expr) => eval_expr(expr, ctx),
+            Written::Literal(text) => text.parse::<u64>().map_err(|_| {
+                anyhow::anyhow!(
+                    "'{text}' is not a whole number. An expression is written in braces: \
+                     \"{}\"",
+                    braced(text)
+                )
+            }),
+        },
         // { "value": "<expr>", "description": "..." } — documented amount field
         serde_json::Value::Object(m) => match m.get("value") {
             Some(v) => eval_amount(v, ctx),
@@ -39,17 +86,11 @@ pub fn eval_amount(value: &serde_json::Value, ctx: &ExecutionContext) -> Result<
 }
 
 /// Evaluate an `asset` JSON value → asset label string.
-/// Returns "lbtc", a compile_params/params variable value, or a raw hex asset ID.
+/// Returns "lbtc" or a raw hex asset ID as written, or the value of an expression in
+/// braces, which must resolve.
 pub fn eval_asset_label(value: &serde_json::Value, ctx: &ExecutionContext) -> Result<String> {
     match value {
-        serde_json::Value::String(s) => {
-            let s = s.trim();
-            if let Some(v) = resolve_ref(s, ctx) {
-                Ok(v)
-            } else {
-                Ok(s.to_string())
-            }
-        }
+        serde_json::Value::String(s) => eval_text(s.trim(), ctx),
         serde_json::Value::Object(m) if m.contains_key("if") => {
             bail!("Conditional asset expressions are not yet supported")
         }
@@ -57,50 +98,42 @@ pub fn eval_asset_label(value: &serde_json::Value, ctx: &ExecutionContext) -> Re
     }
 }
 
-/// Resolve a destination string (e.g. "params.receive_address") → concrete address string.
-/// Returns None if the reference cannot be resolved (caller treats it as a literal).
-pub fn eval_destination_str(dest: &str, ctx: &ExecutionContext) -> Option<String> {
-    resolve_ref(dest, ctx)
+/// Resolve a destination string → concrete address string: the value of `{params.dest}`,
+/// or the string itself when it is not written as an expression.
+pub fn eval_destination_str(dest: &str, ctx: &ExecutionContext) -> Result<String> {
+    eval_text(dest, ctx)
 }
 
-/// Resolve a free-text value: a whole-string reference (`params.X`, `instance.X`,
-/// `inputs.<id>.<field>`) becomes its value; anything else is taken literally.
+/// Resolve a field that holds text: an expression in braces (`{params.X}`,
+/// `{instance.X}`, `{inputs.<id>.<field>}`) becomes its value, and anything else is the
+/// text itself.
 ///
-/// Only a string [`is_reference`] recognises is looked up. The arithmetic resolver also
-/// answers to `fee` and to a bare param name, which is right in a formula and wrong in
-/// prose: a note that reads "fee" must not be published as a number.
+/// All-or-nothing, never interpolated: an author writing a rangeproof message or a nostr
+/// `content` field is writing text, and the braces go around the whole string.
 ///
-/// Deliberately all-or-nothing rather than interpolating `{{…}}` inside prose: an
-/// author writing a rangeproof message or a nostr `content` field is writing text, and
-/// a substitution rule that fires on a substring would mangle the ones that are not
-/// references at all.
-///
-/// A string written as a reference that resolves to nothing is an error. Taken literally
-/// it would publish `params.mesage` as the message.
+/// An expression that resolves to nothing is an error. Taken literally it would publish
+/// `{params.mesage}` as the message.
 pub fn eval_text(text: &str, ctx: &ExecutionContext) -> anyhow::Result<String> {
-    if !is_reference(text) {
-        return Ok(text.to_string());
+    match written(text)? {
+        Written::Literal(text) => Ok(text.to_string()),
+        Written::Expression(expr) => resolve_ref(expr, ctx)
+            .ok_or_else(|| anyhow::anyhow!("'{}' does not resolve to a value", braced(expr))),
     }
-    resolve_ref(text.trim(), ctx)
-        .ok_or_else(|| anyhow::anyhow!("'{}' does not resolve to a value", text.trim()))
 }
 
-/// True when a string is written as a whole-string reference, to be resolved when a
-/// transaction is built, rather than as a literal.
+/// True when a string is written as an expression, to be resolved when a transaction is
+/// built, rather than as a literal.
 pub fn is_reference(s: &str) -> bool {
-    let s = s.trim();
-    ["params.", "instance.", "compile_params.", "inputs."]
-        .iter()
-        .any(|p| s.starts_with(p))
+    expression_in(s).is_some()
 }
 
 /// Evaluate an OP_RETURN `data` value into a raw byte payload.
 ///
 /// Two forms are accepted:
 ///
-/// 1. **String** — a `concat(a, b, …)` expression (or single reference / hex literal).
-///    Each argument is resolved against `ctx` and decoded from hex; `liquid.asset_id`
-///    arguments are byte-reversed to Elements-internal order.
+/// 1. **String** — hex, or in braces a `concat(a, b, …)` expression or a single
+///    reference. Each argument is resolved against `ctx` and decoded from hex;
+///    `liquid.asset_id` arguments are byte-reversed to Elements-internal order.
 ///
 /// 2. **Object** `{ "parts": [ … ] }` — an ordered list of typed fields, for exact
 ///    binary layouts (e.g. protocol metadata). Each part is one of:
@@ -117,7 +150,10 @@ pub fn eval_op_return_data(
     type_hints: &std::collections::HashMap<String, String>,
 ) -> Result<Vec<u8>> {
     match data {
-        serde_json::Value::String(expr) => eval_op_return_concat(expr, ctx, type_hints),
+        serde_json::Value::String(text) => match written(text.trim())? {
+            Written::Expression(expr) => eval_op_return_concat(expr, ctx, type_hints),
+            Written::Literal(hex) => hex_to_bytes(hex),
+        },
         serde_json::Value::Object(m) => {
             let parts = m.get("parts").and_then(|v| v.as_array()).ok_or_else(|| {
                 anyhow::anyhow!("OP_RETURN data object must have a 'parts' array")
@@ -142,8 +178,11 @@ fn eval_op_return_part(part: &serde_json::Value, ctx: &ExecutionContext) -> Resu
         .get("value")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("OP_RETURN part needs 'value': {part}"))?;
-    let resolved = resolve_ref(value_ref, ctx)
-        .unwrap_or_else(|| value_ref.trim_matches(['"', '\'']).to_string());
+    let resolved = match written(value_ref)? {
+        Written::Expression(expr) => resolve_ref(expr, ctx)
+            .ok_or_else(|| anyhow::anyhow!("OP_RETURN '{value_ref}' does not resolve"))?,
+        Written::Literal(text) => text.trim_matches(['"', '\'']).to_string(),
+    };
     match ty {
         "u8" | "u16" | "u32" | "u64" => {
             let n: u64 = resolved.trim().parse().map_err(|_| {
@@ -191,62 +230,53 @@ pub fn encode_leaf_value(item: &serde_json::Value, ctx: &ExecutionContext) -> Re
         .get("value")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("taproot leaf value item needs 'value': {item}"))?;
-    let resolved = match resolve_ref(value_ref, ctx) {
-        Some(resolved) => resolved,
-        // An explicitly namespaced reference that does not resolve is a *missing value*,
-        // never a literal. Falling through to the literal made the encoder report
-        // `invalid hex 'params.x'`, which sends the reader to inspect their hex when the
-        // real problem is that the action being run never sets `x`.
-        None if NAMESPACED_REF_PREFIXES
-            .iter()
-            .any(|p| value_ref.starts_with(p)) =>
-        {
-            bail!(
+    let resolved = match written(value_ref)? {
+        // An expression that does not resolve is a *missing value*, never a literal.
+        // Falling through to the literal made the encoder report `invalid hex 'params.x'`,
+        // which sends the reader to inspect their hex when the real problem is that the
+        // action being run never sets `x`.
+        Written::Expression(expr) => resolve_ref(expr, ctx).ok_or_else(|| {
+            anyhow::anyhow!(
                 "taproot leaf value '{value_ref}' does not resolve in this action. Every \
                  action that builds this utxo_type's address has to supply it — declare it \
                  as a param (or an instance field) there, or give this leaf a constant."
             )
-        }
-        None => value_ref.trim_matches(['"', '\'']).to_string(),
+        })?,
+        Written::Literal(text) => text.trim_matches(['"', '\'']).to_string(),
     };
     encode_leaf_bytes(item, &resolved)
 }
 
-/// Value prefixes that mark a string as a reference rather than a literal. A bare word is
-/// deliberately absent: `resolve_ref` accepts one as a param name, so it stays ambiguous
-/// with a literal and keeps the old fall-through.
-const NAMESPACED_REF_PREFIXES: [&str; 3] = ["params.", "instance.", "inputs."];
-
-/// Evaluate a site `args` expression in the action's scope.
+/// Evaluate a site `args` value in the action's scope.
 ///
-/// Like [`resolve_compile_param_value`], except an explicitly namespaced reference that
-/// does not resolve is an error rather than its own name taken as a literal. A binding is
-/// the one place a site states what it means; silently passing `"params.foo"` through as
-/// the string `params.foo` would derive a real address for a value nobody supplied.
-pub fn resolve_site_arg(expr: &str, ctx: &ExecutionContext) -> Result<String> {
-    let expr = expr.trim();
-    if let Some(resolved) = resolve_ref(expr, ctx) {
-        return Ok(resolved);
-    }
-    if !expr.contains('.') {
-        if let Some(cp) = ctx.get_compile_param(expr) {
-            return Ok(cp.to_string());
+/// An expression that does not resolve is an error rather than its own name taken as a
+/// literal. A binding is the one place a site states what it means; silently passing
+/// `{params.foo}` through as text would derive a real address for a value nobody supplied.
+pub fn resolve_site_arg(value: &str, ctx: &ExecutionContext) -> Result<String> {
+    match written(value.trim())? {
+        Written::Expression(expr) => {
+            if let Some(resolved) = resolve_ref(expr, ctx) {
+                return Ok(resolved);
+            }
+            if !expr.contains('.') {
+                if let Some(cp) = ctx.get_compile_param(expr) {
+                    return Ok(cp.to_string());
+                }
+            }
+            bail!("'{}' does not resolve in this action", braced(expr));
         }
+        Written::Literal(text) => Ok(text.trim_matches(['"', '\'']).to_string()),
     }
-    if NAMESPACED_REF_PREFIXES.iter().any(|p| expr.starts_with(p)) {
-        bail!("'{expr}' does not resolve in this action");
-    }
-    Ok(expr.trim_matches(['"', '\'']).to_string())
 }
 
 /// Evaluate a blinding-factor field → a 32-byte scalar in big-endian order.
 ///
 /// Accepts a JSON number, a decimal string, a `0x`-prefixed hex string of up to 32 bytes,
-/// or a reference (`params.X`, `instance.X`, …) resolving to either spelling. Both ends
+/// or an expression in braces (`{params.X}`, `{instance.X}`, …) giving either spelling. Both ends
 /// matter: a covenant's bootstrap constant is written `"1"`, while a factor recovered
 /// from a previous spend's witness arrives as a full 64-char scalar.
 ///
-/// Arithmetic is accepted too — `params.RT_FACTOR + 1` is how a scheme that advances its
+/// Arithmetic is accepted too — `{params.RT_FACTOR + 1}` is how a scheme that advances its
 /// factors expresses the output's from the input's, without the operator having to supply
 /// both. That path evaluates through the ordinary `u64` expression evaluator, so it holds
 /// only while the factors stay small; a hashed factor has to be written out in full.
@@ -257,10 +287,24 @@ pub fn resolve_site_arg(expr: &str, ctx: &ExecutionContext) -> Result<String> {
 pub fn eval_scalar32(value: &serde_json::Value, ctx: &ExecutionContext) -> Result<[u8; 32]> {
     let text = match value {
         serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => {
-            let s = s.trim();
-            resolve_ref(s, ctx).unwrap_or_else(|| s.to_string())
-        }
+        serde_json::Value::String(s) => match written(s.trim())? {
+            Written::Literal(text) => text.to_string(),
+            // A single name gives the factor as it is held, which may be a full scalar.
+            // Anything else is arithmetic, through the ordinary `u64` evaluator, which is
+            // the documented ceiling on that form.
+            Written::Expression(expr) => match resolve_ref(expr, ctx) {
+                Some(value) => value,
+                None => eval_expr(expr, ctx)
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "Blinding factor '{}' is not something this action can \
+                             evaluate: {e}",
+                            braced(expr)
+                        )
+                    })?
+                    .to_string(),
+            },
+        },
         other => bail!("Unsupported blinding factor value: {other}"),
     };
     let text = text.trim();
@@ -276,16 +320,10 @@ pub fn eval_scalar32(value: &serde_json::Value, ctx: &ExecutionContext) -> Resul
         })?;
         n.to_be_bytes().to_vec()
     } else {
-        // Not a literal and not a bare reference: try it as an expression, so
-        // `params.RT_FACTOR + 1` resolves. `eval_expr` is u64, which is the documented
-        // ceiling on this form.
-        let n = eval_expr(text, ctx).map_err(|e| {
-            anyhow::anyhow!(
-                "Blinding factor '{text}' is not a decimal integer, 0x-prefixed hex, or an \
-                 expression this action can evaluate: {e}"
-            )
-        })?;
-        (n as u128).to_be_bytes().to_vec()
+        bail!(
+            "Blinding factor '{text}' is not a decimal integer or 0x-prefixed hex. An \
+             expression is written in braces."
+        );
     };
 
     if bytes.len() > 32 {
@@ -478,21 +516,26 @@ fn resolve_operand(s: &str, ctx: &ExecutionContext) -> Option<String> {
 
 /// Resolve a per-site covenant `compile_params` value.
 ///
-/// The value may be a reference into the execution context — `params.X`,
-/// `instance.X`, a resolved `input.field`, a bare action
-/// param/arg name, or a bare compile-param name — in which case its current
-/// value is returned. Anything that matches no reference is returned verbatim
-/// as a literal (e.g. `"1"`, `"true"`, a raw hex value).
+/// An expression in braces may read the execution context — `{params.X}`,
+/// `{instance.X}`, a resolved `{inputs.<id>.<field>}`, a bare action param/arg name, or a
+/// bare compile-param name — in which case its current value is returned. Anything not in
+/// braces is returned verbatim as a literal (e.g. `"1"`, `"true"`, a raw hex value).
+///
+/// An expression that does not resolve comes back as written, braces and all, so that
+/// whatever reads the value next refuses it by name.
 pub fn resolve_compile_param_value(value: &str, ctx: &ExecutionContext) -> String {
     let v = value.trim();
-    if let Some(resolved) = resolve_ref(v, ctx) {
+    let Some(expr) = expression_in(v) else {
+        return v.to_string();
+    };
+    if let Some(resolved) = resolve_ref(expr, ctx) {
         return resolved;
     }
     // `resolve_ref` checks params (not compile_params) for a bare name;
     // fall back to a bare compile-param reference for parity with the
     // utxo_type `script.compile_params` form.
-    if !v.contains('.') {
-        if let Some(cp) = ctx.get_compile_param(v) {
+    if !expr.contains('.') {
+        if let Some(cp) = ctx.get_compile_param(expr) {
             return cp.to_string();
         }
     }
@@ -505,7 +548,12 @@ pub fn resolve_compile_param_value(value: &str, ctx: &ExecutionContext) -> Strin
 /// Witness values are handed verbatim to the SimplicityHL value parser, so a witness whose
 /// payload is a runtime value must be resolved first. Example: the lending covenant's
 /// full-repayment branch carries the offer's current debt, so the manifest writes
-/// `Right(Left(Right(instance.CURRENT_DEBT)))`, which resolves to `Right(Left(Right(1010)))`.
+/// `Right(Left(Right({instance.CURRENT_DEBT})))`, which resolves to
+/// `Right(Left(Right(1010)))`.
+///
+/// A witness `value` is a template, like an action's `intent`: it is text in another
+/// language with expressions set into it, so each `{...}` is replaced where it stands.
+/// SimplicityHL's value syntax has no braces of its own.
 ///
 /// Only the `value` field is rewritten — `source.key` (signing-key references) and every
 /// other field are left untouched. Entries that are not `"type": "simplicityhl"` are copied
@@ -525,7 +573,7 @@ pub fn resolve_witness_refs(
                     let mut spec = spec.clone();
                     spec.insert(
                         "value".to_string(),
-                        serde_json::Value::String(substitute_vars(raw, ctx)),
+                        serde_json::Value::String(fill_template(raw, ctx)),
                     );
                     serde_json::Value::Object(spec)
                 }
@@ -536,6 +584,60 @@ pub fn resolve_witness_refs(
         out.insert(name.clone(), rewritten);
     }
     serde_json::Value::Object(out)
+}
+
+/// Split a template into its text and its expressions: `a {x} b` is the text `a `, the
+/// expression `x`, and the text ` b`.
+///
+/// An opening brace that is never closed is left in the text, so that whatever reads the
+/// result refuses it rather than this quietly dropping half a string.
+pub fn template_parts(template: &str) -> Vec<TemplatePart<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let Some(len) = rest[open + 1..].find('}') else {
+            break;
+        };
+        if open > 0 {
+            parts.push(TemplatePart::Text(&rest[..open]));
+        }
+        parts.push(TemplatePart::Expression(&rest[open + 1..open + 1 + len]));
+        rest = &rest[open + len + 2..];
+    }
+    if !rest.is_empty() {
+        parts.push(TemplatePart::Text(rest));
+    }
+    parts
+}
+
+/// One piece of a template: see [`template_parts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplatePart<'a> {
+    Text(&'a str),
+    /// What stood between a pair of braces, without them.
+    Expression(&'a str),
+}
+
+/// Replace every `{expression}` in a template with its value.
+///
+/// One that does not resolve is left as written, braces included, so the mistake is
+/// visible in whatever reads the result.
+fn fill_template(template: &str, ctx: &ExecutionContext) -> String {
+    let mut out = String::with_capacity(template.len());
+    for part in template_parts(template) {
+        match part {
+            TemplatePart::Text(text) => out.push_str(text),
+            TemplatePart::Expression(expr) => {
+                let value = resolve_ref(expr.trim(), ctx)
+                    .or_else(|| eval_expr(expr.trim(), ctx).ok().map(|n| n.to_string()));
+                match value {
+                    Some(value) => out.push_str(&value),
+                    None => out.push_str(&braced(expr)),
+                }
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -955,16 +1057,16 @@ mod leaf_value_type_tests {
         assert!(encode_leaf_bytes(&bogus, "1").is_err());
     }
 
-    /// An unresolved `params.X` in a leaf must say so, not be encoded as its own name.
+    /// An unresolved `{params.X}` in a leaf must say so, not be encoded as its own name.
     ///
-    /// The literal fall-through is for genuine literals; for a namespaced reference it
-    /// produced `invalid hex 'params.dest_addr_script_hash'` — an error about hex, for a
-    /// problem that is entirely about a param the running action does not declare.
+    /// The literal fall-through is for genuine literals; for an expression it produced
+    /// `invalid hex 'params.dest_addr_script_hash'` — an error about hex, for a problem
+    /// that is entirely about a param the running action does not declare.
     #[test]
     fn unresolved_namespaced_leaf_reference_names_the_reference() {
         let ctx = crate::context::ExecutionContext::new();
         let item =
-            serde_json::json!({ "value": "params.dest_addr_script_hash", "type": "bytes32" });
+            serde_json::json!({ "value": "{params.dest_addr_script_hash}", "type": "bytes32" });
         let err = encode_leaf_value(&item, &ctx).expect_err("unresolved ref must fail");
         let msg = err.to_string();
         assert!(msg.contains("params.dest_addr_script_hash"), "{msg}");
@@ -1021,7 +1123,7 @@ mod scalar32_tests {
             expected
         );
         assert_eq!(
-            eval_scalar32(&serde_json::json!("instance.YES_ABF"), &ctx).unwrap(),
+            eval_scalar32(&serde_json::json!("{instance.YES_ABF}"), &ctx).unwrap(),
             expected
         );
 
@@ -1042,7 +1144,7 @@ mod scalar32_tests {
         let mut expected = [0u8; 32];
         expected[31] = 5;
         assert_eq!(
-            eval_scalar32(&serde_json::json!("params.RT_FACTOR + 1"), &ctx).unwrap(),
+            eval_scalar32(&serde_json::json!("{params.RT_FACTOR + 1}"), &ctx).unwrap(),
             expected
         );
     }
@@ -1056,6 +1158,8 @@ mod scalar32_tests {
         assert!(eval_scalar32(&serde_json::json!(format!("0x{}", "00".repeat(32))), &ctx).is_err());
         assert!(eval_scalar32(&serde_json::json!(format!("0x{}", "11".repeat(33))), &ctx).is_err());
         assert!(eval_scalar32(&serde_json::json!("not-a-scalar"), &ctx).is_err());
+        // Without braces nothing is evaluated, so this is text that is not a scalar.
+        assert!(eval_scalar32(&serde_json::json!("params.RT_FACTOR + 1"), &ctx).is_err());
     }
 }
 
@@ -1070,17 +1174,26 @@ mod fee_keyword_tests {
         ctx.set_param("amount", "100000");
         // Default fee is 0.
         assert_eq!(
-            eval_amount(&serde_json::json!("amount - fee"), &ctx).unwrap(),
+            eval_amount(&serde_json::json!("{amount - fee}"), &ctx).unwrap(),
             100000
         );
         // After estimation, `fee` reflects the set value.
         ctx.set_fee(250);
         assert_eq!(
-            eval_amount(&serde_json::json!("amount - fee"), &ctx).unwrap(),
+            eval_amount(&serde_json::json!("{amount - fee}"), &ctx).unwrap(),
             99750
         );
         // Bare `fee` resolves directly.
-        assert_eq!(eval_amount(&serde_json::json!("fee"), &ctx).unwrap(), 250);
+        assert_eq!(eval_amount(&serde_json::json!("{fee}"), &ctx).unwrap(), 250);
+        // An expression is never recognised by its shape: without braces these are text,
+        // and text in a field that holds an integer is an error.
+        for bare in ["fee", "amount - fee", "{fee", "fee}", "{ fee }", "{}"] {
+            assert!(
+                eval_amount(&serde_json::json!(bare), &ctx).is_err(),
+                "{bare:?} must not be evaluated"
+            );
+        }
+        assert_eq!(eval_amount(&serde_json::json!("1000"), &ctx).unwrap(), 1000);
     }
 }
 
@@ -1101,8 +1214,8 @@ mod witness_ref_tests {
             "PATH": {
                 "type": "simplicityhl",
                 "simplicity_type": "Either<Either<(), ()>, Either<Either<(u64, u64), u64>, u64>>",
-                "value": "Right(Left(Right(instance.CURRENT_DEBT)))",
-                "description": "FullRepayment"
+                "value": "Right(Left(Right({instance.CURRENT_DEBT})))",
+                "$description": "FullRepayment"
             }
         });
         let out = resolve_witness_refs(&wits, &ctx);
@@ -1112,7 +1225,7 @@ mod witness_ref_tests {
             "instance ref inside the witness payload must resolve"
         );
         // Untouched fields survive.
-        assert_eq!(out["PATH"]["description"].as_str(), Some("FullRepayment"));
+        assert_eq!(out["PATH"]["$description"].as_str(), Some("FullRepayment"));
         assert_eq!(out["PATH"]["type"].as_str(), Some("simplicityhl"));
     }
 
@@ -1126,7 +1239,7 @@ mod witness_ref_tests {
         let wits = serde_json::json!({
             "PATH": { "type": "simplicityhl", "value": "Left(Left(()))" },
             "INPUT_SCRIPT_INDEX": { "type": "simplicityhl", "value": "0" },
-            "SIGNATURE": { "type": "Signature", "source": { "key": "instance.BORROWER_PUB_KEY" } }
+            "SIGNATURE": { "type": "Signature", "source": { "key": "{instance.BORROWER_PUB_KEY}" } }
         });
         let out = resolve_witness_refs(&wits, &ctx);
         assert_eq!(out["PATH"]["value"].as_str(), Some("Left(Left(()))"));
@@ -1134,7 +1247,7 @@ mod witness_ref_tests {
         // A Signature witness's `source.key` is a signing-key ref, NOT a value to substitute.
         assert_eq!(
             out["SIGNATURE"]["source"]["key"].as_str(),
-            Some("instance.BORROWER_PUB_KEY"),
+            Some("{instance.BORROWER_PUB_KEY}"),
             "non-simplicityhl witnesses must be copied through untouched"
         );
     }
@@ -1163,7 +1276,7 @@ mod op_return_data_tests {
         hints.insert("BORROWER_PUB_KEY".to_string(), "pubkey".to_string());
 
         let bytes = eval_op_return_data(
-            &serde_json::json!("concat(instance.BORROWER_PUB_KEY, instance.PRINCIPAL_ASSET_ID)"),
+            &serde_json::json!("{concat(instance.BORROWER_PUB_KEY, instance.PRINCIPAL_ASSET_ID)}"),
             &ctx,
             &hints,
         )
@@ -1191,10 +1304,10 @@ mod op_return_data_tests {
         ctx.set_compile_param("LOAN_EXPIRATION_TIME", "2536857");
         ctx.set_compile_param("PRINCIPAL_INTEREST_RATE", "10000");
         let data = serde_json::json!({ "parts": [
-            { "type": "liquid.asset_id", "value": "instance.PRINCIPAL_ASSET_ID" },
-            { "type": "u64", "value": "instance.PRINCIPAL_AMOUNT" },
-            { "type": "u32", "value": "instance.LOAN_EXPIRATION_TIME" },
-            { "type": "u16", "value": "instance.PRINCIPAL_INTEREST_RATE" }
+            { "type": "liquid.asset_id", "value": "{instance.PRINCIPAL_ASSET_ID}" },
+            { "type": "u64", "value": "{instance.PRINCIPAL_AMOUNT}" },
+            { "type": "u32", "value": "{instance.LOAN_EXPIRATION_TIME}" },
+            { "type": "u16", "value": "{instance.PRINCIPAL_INTEREST_RATE}" }
         ]});
         let bytes = eval_op_return_data(&data, &ctx, &std::collections::HashMap::new()).unwrap();
         // 32 (asset) + 8 + 4 + 2 = 46 bytes (no program-id prefix here).

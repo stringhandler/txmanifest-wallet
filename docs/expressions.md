@@ -1,7 +1,9 @@
 # Expressions
 
-- **Status:** draft. The reference wallet does not read strings this way or evaluate
-  this profile yet; see [decision 0006](decisions/0006-expressions.md).
+- **Status:** draft. The reference wallet reads the braces as this document says, but
+  inside them it still evaluates its older, looser language and not this profile. It
+  does not read `{ "literal": ... }`, and reads `{ "expr": ... }` only where a `compute`
+  may be given. See [decision 0006](decisions/0006-expressions.md).
 - **Part of:** the core. Every wallet implements this.
 
 A manifest computes some of its values:

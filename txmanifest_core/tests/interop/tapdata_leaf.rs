@@ -64,9 +64,8 @@ fn manifest(states: &[u64]) -> Manifest {
         .iter()
         .map(|state| {
             let ut = serde_json::json!({
-                "description": format!("state {state}"),
-                "script": {
-                    "type": "simplicity",
+                "$description": format!("state {state}"),
+                "simplicityhl.script": {
                     "source": SIMF,
                     "compile_params": { "PUB_KEY": "PUB_KEY" },
                     "extra_leaves": [{
@@ -74,7 +73,7 @@ fn manifest(states: &[u64]) -> Manifest {
                         "payload": [{ "value": state.to_string(), "type": "u64", "endian": "be" }]
                     }]
                 },
-                "asset": "lbtc"
+                "liquid.asset": "lbtc"
             });
             (format!("state_{state}"), ut)
         })
@@ -82,9 +81,9 @@ fn manifest(states: &[u64]) -> Manifest {
     let raw = serde_json::json!({
         "manifest_version": txmanifest_core::manifest::FORMAT_VERSION,
         "protocol": "tapdata-test",
-        "description": "One utxo_type per tapdata state.",
+        "$description": "One utxo_type per tapdata state.",
         "chain": "liquid",
-        "requires": ["simplicity"],
+        "requires": ["simplicityhl"],
         "utxo_types": utxo_types,
         "actions": {}
     });

@@ -15,6 +15,7 @@ pub mod covenant;
 pub mod eval;
 pub mod instance;
 pub mod manifest;
+pub mod migrate;
 pub mod params;
 pub mod programs;
 pub mod rangeproof;

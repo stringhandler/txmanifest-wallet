@@ -190,9 +190,7 @@ pub fn references(manifest: &Manifest) -> (Vec<ProgramRef>, Vec<RefIssue>) {
 
     for (name, ut) in manifest.utxo_types.iter().flatten() {
         let Some(script) = &ut.script else { continue };
-        if script.type_ == "simplicity" {
-            out.script(script, format!("utxo_types.{name}.script"));
-        }
+        out.script(script, format!("utxo_types.{name}.simplicityhl.script"));
     }
 
     let mut actions: Vec<(String, &crate::manifest::Action)> = manifest
@@ -251,7 +249,7 @@ impl Refs<'_> {
             }),
             None => self.issues.push(RefIssue::new(
                 location,
-                format!("names program \"{name}\", which is not in \"programs\""),
+                format!("names program \"{name}\", which is not in \"simplicityhl.programs\""),
             )),
         }
     }
@@ -417,7 +415,7 @@ pub fn resolve(manifest: &Manifest) -> (BTreeMap<String, Pin>, Vec<RefIssue>) {
                 }
             }
             Err(e) => issues.push(RefIssue::new(
-                "simplicity_hl.version",
+                "simplicityhl.compiler.version",
                 format!("\"{v}\" is not a semver requirement: {e}"),
             )),
         }
@@ -641,11 +639,9 @@ impl Programs {
 
     fn lookup(&self, source: Option<&str>, program: Option<&str>) -> Result<&ProgramSource> {
         let key = match program {
-            Some(name) => self
-                .names
-                .get(name)
-                .cloned()
-                .ok_or_else(|| anyhow!("no program named \"{name}\" in \"programs\""))?,
+            Some(name) => self.names.get(name).cloned().ok_or_else(|| {
+                anyhow!("no program named \"{name}\" in \"simplicityhl.programs\"")
+            })?,
             None => normalise(source.unwrap_or(DEFAULT_SOURCE)),
         };
         self.by_path
@@ -685,7 +681,7 @@ pub fn pin_text(text: &str, base_dir: &Path) -> Result<PinOutcome> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut changes = Vec::new();
     for obj in &objects {
-        let in_table = obj.path.len() == 2 && obj.path[0] == "programs";
+        let in_table = obj.path.len() == 2 && obj.path[0] == "simplicityhl.programs";
         for (key, _, end, value) in &obj.strings {
             let hash_key = match key.as_str() {
                 "source" if in_table => "hash",
@@ -898,9 +894,9 @@ mod tests {
 
     fn with_script(script: &str, extra: &str) -> Manifest {
         manifest(&format!(
-            r#"{{ "manifest_version": "0.3.0", "protocol": "t", "requires": ["simplicity"],
+            r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": ["simplicityhl"],
                  {extra}
-                 "utxo_types": {{ "c": {{ "description": "c", "script": {script} }} }} }}"#
+                 "utxo_types": {{ "c": {{ "$description": "c", "simplicityhl.script": {script} }} }} }}"#
         ))
     }
 
@@ -938,7 +934,7 @@ mod tests {
         let dir = scratch("tamper");
         let m = with_script(
             &format!(
-                r#"{{ "type": "simplicity", "source": "./a.simf", "source_hash": "{}",
+                r#"{{ "source": "./a.simf", "source_hash": "{}",
                       "simplicity_hl_version": ">= 0.0.0" }}"#,
                 src_hash()
             ),
@@ -976,7 +972,7 @@ mod tests {
     fn programs_load_from_memory_under_the_same_checks() {
         let m = with_script(
             &format!(
-                r#"{{ "type": "simplicity", "source": "./a.simf", "source_hash": "{}",
+                r#"{{ "source": "./a.simf", "source_hash": "{}",
                       "simplicity_hl_version": ">= 0.0.0" }}"#,
                 src_hash()
             ),
@@ -1005,7 +1001,7 @@ mod tests {
     #[test]
     fn unpinned_is_refused_unless_allowed() {
         let dir = scratch("unpinned");
-        let m = with_script(r#"{ "type": "simplicity", "source": "./a.simf" }"#, "");
+        let m = with_script(r#"{ "source": "./a.simf" }"#, "");
         let err = Programs::load(&m, &dir, Unpinned::Refuse)
             .unwrap_err()
             .to_string();
@@ -1018,10 +1014,10 @@ mod tests {
     fn the_programs_table_and_inline_fields_are_equivalent() {
         let dir = scratch("forms");
         let table = with_script(
-            r#"{ "type": "simplicity", "program": "a" }"#,
+            r#"{ "program": "a" }"#,
             &format!(
-                r#""programs": {{ "a": {{ "source": "a.simf", "hash": "{}" }} }},
-                   "simplicity_hl": {{ "version": ">= 0.0.0" }},"#,
+                r#""simplicityhl.programs": {{ "a": {{ "source": "a.simf", "hash": "{}" }} }},
+                   "simplicityhl.compiler": {{ "version": ">= 0.0.0" }},"#,
                 src_hash()
             ),
         );
@@ -1038,11 +1034,11 @@ mod tests {
     fn references_to_one_file_must_agree() {
         let other = ContentHash::of(b"other").to_string();
         let m = manifest(&format!(
-            r#"{{ "manifest_version": "0.3.0", "protocol": "t", "requires": ["simplicity"],
+            r#"{{ "manifest_version": "0.4.0", "protocol": "t", "requires": ["simplicityhl"],
                  "utxo_types": {{
-                   "x": {{ "description": "x", "script": {{ "type": "simplicity", "source": "./a.simf", "source_hash": "{}" }} }},
-                   "y": {{ "description": "y", "script": {{ "type": "simplicity", "source": "a.simf", "source_hash": "{other}" }} }},
-                   "z": {{ "description": "z", "script": {{ "type": "simplicity", "source": "a.simf" }} }} }} }}"#,
+                   "x": {{ "$description": "x", "simplicityhl.script": {{ "source": "./a.simf", "source_hash": "{}" }} }},
+                   "y": {{ "$description": "y", "simplicityhl.script": {{ "source": "a.simf", "source_hash": "{other}" }} }},
+                   "z": {{ "$description": "z", "simplicityhl.script": {{ "source": "a.simf" }} }} }} }}"#,
             src_hash()
         ));
         let (pins, issues) = resolve(&m);
@@ -1054,8 +1050,8 @@ mod tests {
     #[test]
     fn version_precedence_is_reference_then_manifest() {
         let m = with_script(
-            r#"{ "type": "simplicity", "source": "a.simf", "simplicity_hl_version": "0.7" }"#,
-            r#""simplicity_hl": { "version": "0.6" },"#,
+            r#"{ "source": "a.simf", "simplicity_hl_version": "0.7" }"#,
+            r#""simplicityhl.compiler": { "version": "0.6" },"#,
         );
         let (pins, issues) = resolve(&m);
         assert!(issues.is_empty(), "{issues:?}");
@@ -1067,13 +1063,13 @@ mod tests {
     #[test]
     fn the_manifest_wide_version_does_not_override_another_reference() {
         let m = manifest(
-            r#"{ "manifest_version": "0.3.1", "protocol": "t", "requires": ["simplicity"],
-                 "simplicity_hl": { "version": "0.7.0" },
-                 "programs": { "a": { "source": "a.simf", "simplicity_hl_version": "0.7.1" } },
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "requires": ["simplicityhl"],
+                 "simplicityhl.compiler": { "version": "0.7.0" },
+                 "simplicityhl.programs": { "a": { "source": "a.simf", "simplicity_hl_version": "0.7.1" } },
                  "utxo_types": {
-                   "x": { "description": "x", "script": { "type": "simplicity", "program": "a" } },
-                   "y": { "description": "y", "script": { "type": "simplicity", "source": "a.simf" } },
-                   "z": { "description": "z", "script": { "type": "simplicity", "source": "b.simf" } } } }"#,
+                   "x": { "$description": "x", "simplicityhl.script": { "program": "a" } },
+                   "y": { "$description": "y", "simplicityhl.script": { "source": "a.simf" } },
+                   "z": { "$description": "z", "simplicityhl.script": { "source": "b.simf" } } } }"#,
         );
         let (pins, issues) = resolve(&m);
         assert!(issues.is_empty(), "{issues:?}");
@@ -1087,9 +1083,9 @@ mod tests {
 
     #[test]
     fn a_null_simf_is_not_a_program_reference() {
-        let json = r#"{ "manifest_version": "0.3.1", "protocol": "t", "actions": { "A": {
+        let json = r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": {
             "params": { "H": { "type": "u256",
-              "compute": { "type": "tapleaf", "simf": null } } } } } }"#;
+              "compute": { "simplicityhl.tapleaf": { "simf": null } } } } } } }"#;
         let err = Manifest::from_json_str(json).unwrap_err().to_string();
         assert!(err.contains("needs \"simf\""), "{err}");
     }
@@ -1145,24 +1141,24 @@ mod tests {
 
     #[test]
     fn a_missing_program_name_is_reported() {
-        let m = with_script(r#"{ "type": "simplicity", "program": "nope" }"#, "");
+        let m = with_script(r#"{ "program": "nope" }"#, "");
         let (_, issues) = resolve(&m);
         assert!(issues
             .iter()
-            .any(|i| i.message.contains("not in \"programs\"")));
+            .any(|i| i.message.contains("not in \"simplicityhl.programs\"")));
     }
 
     #[test]
     fn pin_text_adds_and_refreshes_hashes_without_reformatting() {
         let dir = scratch("pin");
         let text = r#"{
-    "manifest_version": "0.3.0",
+    "manifest_version": "0.4.0",
     "protocol": "t",
-    "requires": ["simplicity"],
-    "programs": { "p": { "source": "a.simf" } },
+    "requires": ["simplicityhl"],
+    "simplicityhl.programs": { "p": { "source": "a.simf" } },
     "utxo_types": {
-        "x": { "description": "x", "script": { "type": "simplicity", "source": "./a.simf", "source_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000" } },
-        "y": { "description": "y", "script": { "type": "simplicity", "program": "p" } }
+        "x": { "$description": "x", "simplicityhl.script": { "source": "./a.simf", "source_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000" } },
+        "y": { "$description": "y", "simplicityhl.script": { "program": "p" } }
     }
 }"#;
         let out = pin_text(text, &dir).expect("pins");

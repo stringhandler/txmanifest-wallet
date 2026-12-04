@@ -32,9 +32,9 @@ fn reproduces_factory_creation_opreturn() {
     ctx.set_compile_param("ISSUING_UTXOS_COUNT", "2");
     ctx.set_compile_param("REISSUANCE_FLAGS", "0");
     let data = serde_json::json!({ "parts": [
-        { "type": "bytes", "value": "instance.FACTORY_PROGRAM_ID" },
-        { "type": "u8",  "value": "instance.ISSUING_UTXOS_COUNT" },
-        { "type": "u64", "value": "instance.REISSUANCE_FLAGS", "endian": "le" }
+        { "type": "bytes", "value": "{instance.FACTORY_PROGRAM_ID}" },
+        { "type": "u8",  "value": "{instance.ISSUING_UTXOS_COUNT}" },
+        { "type": "u64", "value": "{instance.REISSUANCE_FLAGS}", "endian": "le" }
     ]});
     let bytes = eval::eval_op_return_data(&data, &ctx, &HashMap::new()).unwrap();
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();

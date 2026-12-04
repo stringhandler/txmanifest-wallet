@@ -156,14 +156,24 @@ enum Commands {
         check: bool,
     },
 
+    /// Rewrite a format 0.3 manifest as format 0.4.0, in place
+    Migrate {
+        /// Path to the manifest (txmanifest.json) file
+        manifest_file: PathBuf,
+        /// Change nothing; print what would change
+        #[arg(long)]
+        check: bool,
+    },
+
     /// Report what a wallet must support to execute a manifest, or check a given wallet
     /// against it
     Capabilities {
         /// Path to the manifest (txmanifest.json) file
         manifest_file: PathBuf,
-        /// Comma-separated capabilities your wallet implements, e.g.
-        /// `simplicity,custom::my-feature`. With this, the command exits non-zero when the
-        /// manifest is unsupported, so it can gate CI.
+        /// Comma-separated extensions your wallet implements, each by name, e.g.
+        /// `liquid,simplicityhl,custom::my-feature`. Naming one does not name another.
+        /// With this, the command exits non-zero when the manifest is unsupported, so it
+        /// can gate CI.
         #[arg(long, value_name = "LIST")]
         supports: Option<String>,
         /// Chain your wallet implements. Defaults to the manifest's own `chain`, which
@@ -1046,6 +1056,35 @@ fn cmd_validate(manifest_path: &Path, strict: bool) -> Result<()> {
     }
 }
 
+fn cmd_migrate(manifest_path: &Path, check: bool) -> Result<()> {
+    use console::style;
+
+    let text = std::fs::read_to_string(manifest_path)
+        .with_context(|| format!("Cannot read manifest file: {}", manifest_path.display()))?;
+    let outcome = tx_manifest_lib::migrate::migrate_text(&text)
+        .with_context(|| format!("Cannot migrate {}", manifest_path.display()))?;
+
+    for change in &outcome.changes {
+        println!("  {change}");
+    }
+    if check {
+        println!(
+            "{} would be rewritten as format 0.4.0; nothing was changed",
+            manifest_path.display()
+        );
+        return Ok(());
+    }
+    std::fs::write(manifest_path, &outcome.text)
+        .with_context(|| format!("Cannot write {}", manifest_path.display()))?;
+    println!(
+        "{} {} is now format 0.4.0. Its manifest id has changed. Run `validate` on it \
+         next.",
+        style("✓").green().bold(),
+        manifest_path.display()
+    );
+    Ok(())
+}
+
 fn cmd_pin(manifest_path: &Path, check: bool) -> Result<()> {
     use console::style;
 
@@ -1227,6 +1266,10 @@ fn main() -> Result<()> {
             manifest_file,
             check,
         } => cmd_pin(&manifest_file, check),
+        Commands::Migrate {
+            manifest_file,
+            check,
+        } => cmd_migrate(&manifest_file, check),
         Commands::Capabilities {
             manifest_file,
             supports,
@@ -1348,12 +1391,18 @@ fn cmd_capabilities(
                 }))?
             );
         } else {
-            println!("chain    : {}", manifest.chain_family());
-            println!("requires : {}", manifest.requires.describe());
+            // `requires` is the whole list: each extension is named there itself.
+            let needed = &manifest.requires;
+            println!("chain      : {}", manifest.chain_family());
+            println!("requires   : {}", manifest.requires.describe());
             println!(
-                "\nA wallet supporting {} on {} can execute this manifest's ledger \
-                 requirements.\nCheck yours with: --supports <comma-separated list>",
-                manifest.requires.describe(),
+                "\nA wallet implementing {} on {} can run this manifest.\n\
+                 Check yours with: --supports <comma-separated list>",
+                if needed.is_empty() {
+                    "the core format".to_string()
+                } else {
+                    format!("the core format and {needed}")
+                },
                 manifest.chain_family(),
             );
         }

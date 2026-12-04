@@ -237,9 +237,7 @@ fn needed_wallet_inputs(action: &Action, manifest: &Manifest) -> Result<Vec<Need
                 .utxo_types
                 .as_ref()
                 .and_then(|m| m.get(&utxo_type_name))
-                .and_then(|ut| ut.script.as_ref())
-                .map(|s| s.type_.as_str() == "simplicity")
-                .unwrap_or(false);
+                .is_some_and(|ut| ut.script.is_some());
 
             if has_simplicity {
                 bail!(

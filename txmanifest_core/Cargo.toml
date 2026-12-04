@@ -9,13 +9,19 @@ keywords = ["liquid", "elements", "simplicity", "covenant", "bitcoin"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: parse every decimal to the nearest double. Without it serde_json can be
+# one bit off, and the manifest id hashes numbers as RFC 8785 writes them, so two
+# implementations would disagree about the id of a manifest with such a number in it.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 anyhow = "1"
 # Only for its `elements` re-export and the `ElementsNetwork` enum. No wallet, signer or
 # client code is used here, and none of LWK's network features beyond the one it cannot
 # build without.
 lwk_wollet = { version = "0.9", default-features = false, features = ["esplora"] }
 evalexpr = "11"
+# The rule for which strings in a manifest are expressions. The engine does not evaluate
+# with this crate yet: see docs/decisions/0006-expressions.md.
+txmanifest-expr = { workspace = true }
 # delta1's Bitcoin-enabled fork: a superset of upstream that adds `BitcoinJetHinter`
 # and a real `BitcoinEnv`, without which a Bitcoin covenant cannot be compiled at all.
 # The Elements jet set, and therefore every Elements CMR and covenant address, must be

@@ -47,7 +47,7 @@ Both set `simplicity_activated: true`. Without it the run is refused before anyt
 derived — the wallet will not build a covenant address for a node that cannot spend it:
 
 ```
-Error: network 'bitcoin-regtest' cannot provide what this manifest requires (simplicity)
+Error: network 'bitcoin-regtest' cannot provide the extensions this manifest needs (simplicityhl):
 ```
 
 ## Running it

@@ -9,10 +9,10 @@ Two actions:
 - **`Sweep`** — send the whole of one UTXO, less the fee. Exercises the `fee` keyword,
   which is resolved from the built transaction's size rather than guessed.
 
-Everything else here is Elements-only, so this is also the reference for what a
-Bitcoin-targeted manifest may and may not say. `validate` will tell you if you stray:
-an `asset` other than the policy one, an issuance input, or a blinded output is rejected
-against `chain: "bitcoin"` with the field named.
+It uses no extension, so it is also the reference for the format's core: one coin,
+visible amounts, and a fee that is whatever the outputs leave over. Nothing in it names
+an asset. `validate` will tell you if you stray: any `liquid.` field, an issuance or an
+`embed.rangeproof` is rejected against `chain: "bitcoin"`.
 
 ## Running it
 

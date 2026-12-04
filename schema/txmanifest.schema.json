@@ -5,18 +5,26 @@
   "definitions": {
     "Action": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
         },
+        "$description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "allow_change": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/AllowChange"
-            }
-          ],
-          "description": "Whether the engine may append a change output this action did not declare.\n\n**Every output a transaction carries must be written in the manifest. The network fee is the single exception, because it has no manifest spelling.** A change output is not an exception: its address and amount are chosen by the engine, so silently adding one moves value to a destination the manifest never named, in an amount nobody wrote down. That is how an oversized collateral input once turned 88,735 satoshis into a miner's fee without a word of warning.\n\nSo the default is [`AllowChange::None`]: a surplus in any asset — including L-BTC — is an error, and the action must size its inputs to what it spends. Relax it only where the surplus genuinely cannot be predicted:\n\n- `\"none\"` (default) — no change may be added; any surplus is an error. - `\"lbtc_only\"` — the engine may return an L-BTC surplus to the wallet. Use this for ordinary funding actions, where the fee is only known after the size is. A surplus in any other asset is still an error. - `\"any\"` — the engine may return a surplus in any asset.\n\nThis governs *undeclared* change. An output with `\"destination\": \"change\"` is declared, and permits change for its own asset regardless of this setting."
+          "default": false,
+          "description": "Whether the engine may append a change output this action did not declare.\n\n**Every output a transaction carries must be written in the manifest. The network fee is the single exception, because it has no manifest spelling.** A change output is not an exception: its address and amount are chosen by the engine, so silently adding one moves value to a destination the manifest never named, in an amount nobody wrote down. That is how an oversized collateral input once turned 88,735 satoshis into a miner's fee without a word of warning.\n\nSo the default is [`AllowChange::None`]: a surplus in any asset — including L-BTC — is an error, and the action must size its inputs to what it spends. Relax it only where the surplus genuinely cannot be predicted:\n\n- `false` (default) — no change may be added; any surplus is an error. - `true` — the engine may return a surplus in the chain's coin (on Liquid, the policy asset) to the wallet. Use this for ordinary funding actions, where the fee is only known after the size is. A surplus in any other asset is still an error, unless `liquid.allow_change_assets` says otherwise.\n\nThis governs *undeclared* change. An output with `\"destination\": \"change\"` is declared, and permits change for its own asset regardless of this setting.",
+          "type": "boolean"
         },
         "create_instance": {
           "anyOf": [
@@ -29,12 +37,6 @@
           ],
           "description": "Constructor-only: defines the new instance written to the instance file."
         },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "inputs": {
           "items": {
             "$ref": "#/definitions/Input"
@@ -45,7 +47,7 @@
           ]
         },
         "intent": {
-          "description": "One-line statement of what this action does, shown as the first clear-signing screen. Supports `{ref}` and `{ref:symbol}` interpolation against the execution context (see `preview::interpolate`); asset-typed refs must carry `:symbol` so a wallet can substitute a friendly name (enforced by `validate::check_ui`).\n\nNamed for the `intent` field in Ethereum's ERC-7730 clear-signing metadata, which plays the same role. Author-supplied, so only as trustworthy as the manifest's own signature chain — never a substitute for what a hardware device verifies. It IS covered by the registry hash (see `crate::canonical`).",
+          "description": "One-line statement of what this action does, shown as the first clear-signing screen. A template: each `{expression}` or `{expression:symbol}` in it is replaced by its value (see `preview::interpolate`), the braces meaning what they mean in a value. Asset-typed names must carry `:symbol` so a wallet can substitute a friendly name, and every name must be one the action has (both enforced by `validate::check_ui`).\n\nNamed for the `intent` field in Ethereum's ERC-7730 clear-signing metadata, which plays the same role. Author-supplied, so only as trustworthy as the manifest's own signature chain — never a substitute for what a hardware device verifies. It IS covered by the registry hash (see `crate::canonical`).",
           "type": [
             "string",
             "null"
@@ -106,61 +108,22 @@
       },
       "type": "object"
     },
-    "AllowChange": {
-      "description": "Which assets an action lets the engine return a surplus in, via a change output the manifest did not declare. See [`Action::allow_change`].\n\nSpelled as an enum rather than a boolean because the useful middle case — \"return leftover L-BTC, but never move a protocol asset I did not account for\" — is the one most funding actions want, and a boolean cannot say it.",
-      "oneOf": [
-        {
-          "description": "No undeclared change. A surplus in any asset fails the build.",
-          "enum": [
-            "none"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Only the policy asset (L-BTC) may be returned.",
-          "enum": [
-            "lbtc_only"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Any asset may be returned.",
-          "enum": [
-            "any"
-          ],
-          "type": "string"
-        }
-      ]
-    },
-    "BlindingFactors": {
-      "additionalProperties": false,
-      "description": "The blinding factors of one confidential output or input.\n\nA wallet normally draws both factors at random, which is right when nothing but the receiver ever reads them. It is wrong when a *covenant* reads them: a program that checks its own outputs' commitments (deadcat_v3 requires each recreated reissuance token to advance both factors by exactly one) can only be satisfied by factors the spender chose deliberately. Elements' `blind_last` offers no way to say which, so the engine runs its own blinding pass whenever this field appears.\n\nEach factor is a 32-byte scalar written as a small decimal (`\"1\"`), a `0x`-prefixed hex string of up to 64 chars, or a reference (`params.X`, `instance.X`) resolving to either — which is how a factor an operator reads off an explorer or a side file reaches the build.\n\n**On an output** it pins what the builder would otherwise choose. Omitting one leaves it random; omitting both makes the field a no-op. One confidential output must keep a free `value_bf`: the transaction's blinding factors have to sum to zero and the builder solves the last free one to make that true, so pinning every one of them leaves the transaction unbalanceable. In practice that free output is the change.\n\n**On a covenant input** it is not a choice but a statement of fact — the factors the UTXO being spent was created with. They are what lets the engine rebuild the confidential prevout the sighash and the introspection jets need, and (for a reissuance) the `assetBlindingNonce` Elements demands. Both halves are required, and a wrong value is caught before signing: the rebuilt commitments simply will not be the ones on chain.\n\nThe factors are public to anyone who reads them here, so this trades the output's confidentiality for reissuability: it hides nothing, it only keeps the commitment well-formed. Elements has no explicit reissuance token (`confidential_validation.cpp` rebuilds the spent token's generator from the blinding nonce and byte-compares it), so a token that must stay reissuable must stay blinded, with a factor its next spender can reproduce.",
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
-        "asset_bf": {
-          "description": "Asset blinding factor (`abf`). Also the value Elements requires as the `assetBlindingNonce` of any later reissuance spending this output."
-        },
-        "value_bf": {
-          "description": "Value blinding factor (`vbf`)."
-        }
-      },
-      "type": "object"
-    },
     "Capability": {
       "anyOf": [
         {
-          "description": "A capability defined by this format.",
+          "description": "An extension defined by this format; see extensions/<name>/README.md.",
           "enum": [
-            "simplicity",
+            "liquid",
+            "issuance",
             "embed",
-            "nostr"
+            "nostr",
+            "simplicity",
+            "simplicityhl",
+            "sof"
           ]
         },
         {
-          "description": "A third-party capability, 'namespace::name'. This format does not define its meaning; a target provides it by listing it as an extension.",
+          "description": "A proprietary extension, 'namespace::name'. This format does not define its meaning. Its fields are prefixed 'namespace::name.'.",
           "pattern": "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*$",
           "type": "string"
         }
@@ -181,27 +144,125 @@
     "ComputeSpec": {
       "anyOf": [
         {
-          "description": "Simple expression: `\"$params.COLLATERAL_ASSET_ID\"`, `\"instance.DEBT - 1\"`.",
+          "description": "An expression in braces: `{instance.DEBT - 1}`, `{params.amount_sat * 2}`. A string with no braces is the value itself.",
           "type": "string"
         },
         {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ParamCompute"
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "expr": {
+              "type": "string"
             }
+          },
+          "required": [
+            "expr"
           ],
-          "description": "Structured compute — `tapleaf`, `simf_fn`, or an explicit `expr`."
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A value taken from the executing wallet rather than the manifest.\n\nGrouped under one tag rather than spread across three so that \"is this wallet-derived?\" is a single check on `compute` before dispatching on `wallet` — and so adding a new wallet-derived value does not grow the top-level variant list.",
+          "patternProperties": {
+            "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "wallet": {
+              "$ref": "#/definitions/WalletValue"
+            }
+          },
+          "required": [
+            "wallet"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`sha256(scriptPubKey)` of an address — the exact value the Simplicity `output_script_hash` / `input_script_hash` jets return for a UTXO paying it.\n\nAn address and its script hash are two views of one destination: the covenant commits to the hash, the transaction pays to the address, and if they ever disagree the spend fails on-chain. Deriving one from the other is the only way to keep that true — a manifest that asks for both separately is asking to be given two values that must match and cannot be checked.\n\nBlinding is irrelevant here: a confidential address has the same scriptPubKey as its unconfidential form, so both hash alike (`script_hash_of_address` pins this).",
+          "patternProperties": {
+            "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "script_hash": {
+              "description": "An address, or an expression that gives one (`\"{params.payout_address}\"`).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "script_hash"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A value a **hook** supplies later in this run — declared here, set by an `on_resolved` / `on_pre_broadcast` block targeting `params.<name>`.\n\nThis exists so a hook cannot invent an identifier. Without it, `\"set\": { \"params.YES_TOKN_ASSET\": \"{asset}\" }` is accepted, fills a slot nobody reads, and surfaces as a wrong covenant address much later; with it, `validate` rejects the typo and the declaration carries the `type` that byte-order handling depends on.\n\nIt lives under `compute` rather than as a separate `deferred: true` flag because `compute` already means exactly \"this value is derived, do not prompt for it\" — the only thing that differs here is *who* derives it. A second flag would need its own prompt-suppression path and would have to define what it means alongside a `compute` that is also present.",
+          "patternProperties": {
+            "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "hook": {
+              "additionalProperties": false,
+              "description": "A value a **hook** supplies later in this run — declared here, set by an `on_resolved` / `on_pre_broadcast` block targeting `params.<name>`.\n\nThis exists so a hook cannot invent an identifier. Without it, `\"set\": { \"params.YES_TOKN_ASSET\": \"{asset}\" }` is accepted, fills a slot nobody reads, and surfaces as a wrong covenant address much later; with it, `validate` rejects the typo and the declaration carries the `type` that byte-order handling depends on.\n\nIt lives under `compute` rather than as a separate `deferred: true` flag because `compute` already means exactly \"this value is derived, do not prompt for it\" — the only thing that differs here is *who* derives it. A second flag would need its own prompt-suppression path and would have to define what it means alongside a `compute` that is also present.",
+              "patternProperties": {
+                "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+                "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+                "^\\$": {}
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "hook"
+          ],
+          "type": "object"
         }
       ],
-      "description": "How a value is computed: either a plain expression string or a structured spec.\n\nUsed in two places, deliberately the same shape: `create_instance.fields` values and [`ParamDef::compute`].\n\nHand-deserialized rather than `#[serde(untagged)]`, for the same reason as [`UiSpec`]: untagged collapses every inner failure into `data did not match any variant of untagged enum ComputeSpec`, which hides the one thing the author needs to know. Dispatching on the JSON shape lets [`ParamCompute`]'s error — naming the offending key or the unknown `type` — reach the surface."
+      "description": "How a value is computed: an expression string, or an object holding exactly one form."
     },
     "ContractTemplate": {
       "additionalProperties": false,
       "description": "A contract template: typed field declarations and named methods.",
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
+        },
+        "$description": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "actions": {
           "additionalProperties": {
@@ -209,12 +270,6 @@
           },
           "description": "Actions callable on an instance of this template. Structurally identical to the top-level `actions` — the only difference is that these run against an instance, so their formulas may reference `instance.*`. An action carrying a `create_instance` block constructs a new instance of this template.",
           "type": "object"
-        },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "fields": {
           "additionalProperties": {
@@ -229,18 +284,23 @@
     "FieldDef": {
       "additionalProperties": false,
       "description": "A field declaration inside a contract template.  Just a name and type; no compute here.",
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
         },
-        "default": {
+        "$description": {
           "type": [
             "string",
             "null"
           ]
         },
-        "description": {
+        "default": {
           "type": [
             "string",
             "null"
@@ -258,6 +318,11 @@
     "HookBlock": {
       "additionalProperties": false,
       "description": "A hook: a flat map of setter targets to the values they take.\n\nOne type serves every hook position — an action's `on_pre_broadcast` / `on_post_broadcast` and an input's `on_resolved` — because they only ever differed in when they run, never in shape.\n\nTargets use dot-path notation: `\"instance.FOO\"` — sets a contract-template field `\"params.FOO\"`   — sets an action param\n\nValues are [`ComputeSpec`], the same type `create_instance.fields` uses, so all three \"name → how to produce a value\" maps in the format read alike. In hook position only the expression forms are meaningful; `validate` rejects the rest (see `validate::check_hook`).\n\nWithin an input's own `on_resolved`, two bare keywords are self-referential: `\"asset\"` resolves to that input's computed issuance asset ID (or its UTXO asset for non-issuance inputs), and `\"reissuance_token\"` to the computed reissuance token asset ID.",
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
@@ -277,32 +342,25 @@
     },
     "Input": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
         },
-        "amount_sat": true,
-        "asset": true,
-        "blinding": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/BlindingFactors"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The blinding factors of the covenant UTXO this input spends, when it is confidential. Both halves are required. See [`BlindingFactors`]."
-        },
-        "description": {
+        "$description": {
           "type": [
             "string",
             "null"
           ]
         },
+        "amount_sat": true,
         "from_address": {
-          "description": "For `utxo_source: \"wallet\"` inputs: constrain coin selection to UTXOs whose scriptPubKey equals this address's. A reference (`instance.X` / `params.X`) or a literal address string. Use this to pin an input to a committed address — e.g. so a covenant's collateral is spent from the exact address whose hash it commits to.",
+          "description": "For `utxo_source: \"wallet\"` inputs: constrain coin selection to UTXOs whose scriptPubKey equals this address's. An expression (`\"{instance.X}\"` / `\"{params.X}\"`) or a literal address string. Use this to pin an input to a committed address — e.g. so a covenant's collateral is spent from the exact address whose hash it commits to.",
           "type": [
             "string",
             "null"
@@ -310,9 +368,6 @@
         },
         "id": {
           "type": "string"
-        },
-        "issuance": {
-          "description": "An Elements asset issuance carried by this input.\n\n- `{\"kind\": \"new\", \"asset_amount_sat\": <expr>, \"inflation_amount_sat\": <expr>}` — mint a brand-new asset, whose id is derived from this input's outpoint. Either amount may be `0` (reissuance tokens only, or a fixed supply with no reissuance rights). - `{\"kind\": \"reissue\", \"asset_amount_sat\": <expr>, \"entropy\": <ref>}` — mint more of an existing asset by spending its reissuance token.\n\nA reissuance needs the **issuance entropy** of the original mint — `fast_merkle_root([sha256d(defining outpoint), contract_hash])`, the value the asset id itself is derived from. It cannot be recovered from anything on chain: the reissuance token UTXO carries no trace of the outpoint that created it. So a constructor has to capture it at the one moment it exists, and hand it back later:\n\n```json // in the minting action's create_instance: \"YES_ISSUANCE_ENTROPY\": \"$inputs.yes_defining_in.issuance_entropy\" // in the reissuing action's input: \"issuance\": { \"kind\": \"reissue\", \"asset_amount_sat\": \"params.PAIRS\", \"entropy\": \"instance.YES_ISSUANCE_ENTROPY\", \"issued_asset\": \"instance.YES_TOKEN_ASSET\" } ```\n\n`issued_asset` is optional and is a **check**, not an input: the engine re-derives the asset id from the entropy and refuses to build if the two disagree. An entropy is opaque, and the byte order block explorers print is the reverse of the one used here — without the check a transposed value still builds a broadcastable transaction that reissues the wrong asset.\n\nFailing that, the entropy may come from `provided_inputs.<input_id>.issuance_entropy` in the instance file. That works, but it travels with an outpoint override which pins the input for *every* action sharing its id — long after the pin is correct."
         },
         "on_resolved": {
           "anyOf": [
@@ -356,9 +411,6 @@
         },
         "utxo_source": {
           "description": "\"wallet\" or {\"utxo_type\": \"...\"} or conditional object"
-        },
-        "witnesses": {
-          "description": "Simplicity witnesses for this input: map of witness name → definition.\n\nMust name **every** witness the input's program declares, and nothing else. A definition is either an object carrying a `type` — `simplicityhl` (a concrete value), `Signature` (a BIP340 signature the engine computes), `taproot_leaf` (a leaf selector, which is not a program witness and so is exempt from both halves of that rule) — or the bare string `\"unused\"` for a witness this spending path does not depend on, which supplies the zero its pruned branch wants.\n\nNothing is inferred from an omission. Anything left out is an error, at `validate` time against the `.simf` and again at run time against the compiled program."
         }
       },
       "required": [
@@ -370,6 +422,11 @@
     "InstanceCreate": {
       "additionalProperties": false,
       "description": "Describes the new instance written after broadcast.\n\nAn action carrying this block **is** a constructor — there is no separate flag. The instance is always of the contract template the action is declared in, so the template is not named here: `create_instance` is only legal inside `contract_templates.<T>.actions.*`, and always creates a `<T>`.",
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
@@ -379,7 +436,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/ComputeSpec"
           },
-          "description": "Maps field names to their initial values. Each value is either a string expression (`\"$params.FOO\"`) or a compute spec (`{ \"compute\": \"tapleaf\", ... }`).",
+          "description": "Maps field names to their initial values. Each value is a string, which is an expression when it is in braces (`\"{$params.FOO}\"`), or a compute spec (`{ \"script_hash\": ... }`).",
           "type": "object"
         }
       },
@@ -394,6 +451,11 @@
         {
           "additionalProperties": false,
           "description": "The transaction can be mined in a block at least this high. Below 500,000,000.",
+          "patternProperties": {
+            "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
           "properties": {
             "$comment": {
               "description": "Documentation only; ignored by the engine.",
@@ -409,6 +471,11 @@
         {
           "additionalProperties": false,
           "description": "The transaction can be mined once the chain's median time past is beyond this unix time, in seconds. At least 500,000,000. On a chain with one-minute blocks, median time past runs about six minutes behind the clock.",
+          "patternProperties": {
+            "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
           "properties": {
             "$comment": {
               "description": "Documentation only; ignored by the engine.",
@@ -423,97 +490,33 @@
         }
       ]
     },
-    "NostrEmbed": {
+    "Output": {
       "additionalProperties": false,
-      "description": "The unsigned fields of a nostr event to embed, plus which wallet key signs it.\n\nThe engine fills in `pubkey`, `id` and `sig`, so what reaches the chain is a complete NIP-01 event that a relay will accept: authorship survives the trip, and a bridge that republishes it is only a transport — it cannot forge events on this author's behalf.\n\nThe signature is made by a key this wallet derives, so the manifest never carries a secret. `sign_with` names it: `\"wallet\"` (the general signing key, the default, whose x-only pubkey `tx-manifest-wallet info` prints) or a NIP-06 path, `m/44h/1237h/<account>h/0/0`. No other path is accepted: a manifest must not be able to publish, as a nostr identity, the key behind one of the wallet's own addresses.\n\nOnly the kinds in [`NostrEmbed::KINDS`] may be signed. An event is signed on a manifest's say-so, and a kind that rewrites a profile, a contact list or deletes other events is not something a payment screen can make legible.",
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
         },
-        "content": {
-          "description": "Event content. `params.X` / `instance.X` references are resolved first.",
-          "type": "string"
-        },
-        "created_at": {
-          "description": "Unix seconds. Defaults to the moment the transaction is built. Pin it only when a reproducible event id matters, since it is part of what the id commits to."
-        },
-        "kind": {
-          "description": "Event kind: 1 (a text note, the default) or 30023 (a long-form article).",
-          "format": "uint16",
-          "minimum": 0.0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "sign_with": {
-          "description": "Which wallet key signs: `\"wallet\"` (default) or a NIP-06 path such as `\"m/44h/1237h/0h/0/0\"`. May be a reference resolving to one of those.",
+        "$description": {
           "type": [
             "string",
             "null"
           ]
         },
-        "tags": {
-          "description": "Event tags, each an array of strings whose first element is the tag name — `[[\"t\", \"liquid\"], [\"e\", \"<event id>\"]]`. Every element is reference-resolved.",
-          "items": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "content"
-      ],
-      "type": "object"
-    },
-    "Output": {
-      "additionalProperties": false,
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
         "amount_sat": true,
-        "asset": true,
-        "blinding": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/BlindingFactors"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Pin this confidential output's blinding factors instead of letting the builder pick them. See [`BlindingFactors`]."
-        },
         "condition": {
           "type": [
             "string",
             "null"
           ]
         },
-        "confidential": {
-          "description": "Whether this output is blinded. The only place confidentiality is declared: a `utxo_type` describes an address, and two outputs paying the same covenant address need not agree — deadcat_v3's state-1 address holds blinded reissuance tokens beside an explicit collateral UTXO, because the program introspects one as a Pedersen commitment and the other as a plain amount.\n\nDefaults to `true` for wallet and address destinations on Liquid, and to `false` for covenant (`utxo_type`) destinations, where a Simplicity program usually has to read the value and asset. `true` on a covenant output is not supported yet and is an error rather than a silent downgrade — the address it produces would be right and the UTXO at it unspendable by the paths that expect a commitment.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "data": {
           "description": "OP_RETURN payload, for `destination: {\"type\":\"op_return\"}` outputs. Either a `concat(ref, …)` string, or an object `{\"parts\": [ … ]}` of typed fields (for exact binary layouts — LE integers, `program_id`, asset-internal bytes). Evaluated to raw bytes and embedded after `OP_RETURN`. Omit for a bare data-less OP_RETURN (NFT burns)."
-        },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "destination": {
           "allOf": [
@@ -531,17 +534,6 @@
             "boolean",
             "null"
           ]
-        },
-        "rangeproof_embed": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RangeproofEmbed"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "A message to carry inside this output's value rangeproof, readable only by the holder of the output's blinding key. See [`RangeproofEmbed`]."
         },
         "required_index": {
           "description": "Required transaction output index; same semantics and same caveat as [`Input::required_index`] (Spec §7) — parsed, never enforced.",
@@ -572,11 +564,11 @@
     "OutputDestination": {
       "anyOf": [
         {
-          "description": "`change`, `wallet`, a literal address, or a `params.X` / `instance.X` reference that resolves to one.",
+          "description": "`change`, `wallet`, a literal address, or an expression in braces that gives one: `{params.X}`, `{instance.X}`.",
           "examples": [
             "change",
             "wallet",
-            "params.receive_address"
+            "{params.receive_address}"
           ],
           "type": "string"
         },
@@ -587,14 +579,7 @@
               "additionalProperties": {
                 "type": "string"
               },
-              "description": "Binds the utxo_type's declared `params` for this site. Values are expressions in the ACTION's scope (`params.X`, `instance.X`, a literal). Every param without a default has to be bound here.",
-              "type": "object"
-            },
-            "compile_params": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "description": "Per-site compile-param overrides for this destination, resolved against the action's params.",
+              "description": "Binds the utxo_type's declared `params` for this site. Values are read in the ACTION's scope (`{params.X}`, `{instance.X}`, or a literal). Every param without a default has to be bound here.",
               "type": "object"
             },
             "utxo_type": {
@@ -620,13 +605,12 @@
           "type": "object"
         },
         {
-          "description": "`op_return` / `burn` embed the output's own `data` field (bare OP_RETURN when absent). `fee` declares the fee leg and produces no PSET output of its own.",
+          "description": "`op_return` / `burn` embed the output's own `data` field (bare OP_RETURN when absent).",
           "properties": {
             "type": {
               "enum": [
                 "op_return",
-                "burn",
-                "fee"
+                "burn"
               ]
             }
           },
@@ -643,257 +627,25 @@
           "type": "object"
         }
       ],
-      "description": "Where this output's value goes. A string is `change` (wallet change, amount auto-computed), `wallet` (a fresh receive address), or an address / `params.X` reference resolving to one."
-    },
-    "ParamCompute": {
-      "description": "Auto-computation spec for a derived compile param or action param.\n\nDispatched by `type`, the same discriminator every other tagged object in the format uses (`script.type`, `destination.type`, a witness's `type`). Note this is the *method* of computation; the value's data type is `ParamDef::type_`, one level up. The legacy key `lang` is still accepted as an alias for the discriminator: - `\"expr\"`: arithmetic expression over other compile params (`pow(base, exp)` supported) - `\"tapleaf\"`: compile a `.simf` file and return its Simplicity tapleaf hash (32 bytes hex) - `\"simf_fn\"`: call a named function in a `.simf` file and use its return value - `\"wallet\"`: take the value from the executing wallet rather than the manifest, with `wallet` selecting which ([`WalletValue`])\n\nThe `wallet` variant differs from the others in kind: `expr`, `tapleaf` and `simf_fn` are reproducible by anyone holding the manifest, whereas a `wallet_*` value depends on who is running the action. They live here anyway because from an author's point of view they answer the same question — where does this value come from, if not the user? — and having two fields for that (the old `source`) meant two things to check and a name that collided with `script.source`, a file path.",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "expr": {
-              "type": "string"
-            },
-            "type": {
-              "enum": [
-                "expr"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "expr",
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "depends_on": {
-              "default": null,
-              "description": "Subset of compile-param names this simf actually consumes (auto-populate only). When set, the tapleaf is computed as soon as exactly these params are resolved, instead of waiting for ALL compile params. Use this to break apparent circular dependencies when the simf does not use every manifest-level compile param.",
-              "items": {
-                "type": "string"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
-            },
-            "extra_leaves": {
-              "description": "Optional taproot storage leaves to fold into the tap tree BEFORE hashing the scriptPubKey. When present, the computed value is `sha256(spk WITH these leaves)` instead of the storage-less script hash — used to key a `script_auth` covenant to a covenant-with-storage (e.g. the pending lending offer's own script hash, offer out[3]). Leaf payload item value-refs resolve against the in-progress create_instance fields (then ctx), so they may reference sibling computed fields such as `CURRENT_DEBT`.",
-              "items": {
-                "$ref": "#/definitions/TaprootLeafSpec"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
-            },
-            "params": {
-              "additionalProperties": {
-                "$ref": "#/definitions/TapleafParam"
-              },
-              "description": "Explicit param map for the simf. Each entry combines the value (a compile-param reference or string literal) with an optional manifest type hint. Omit entirely to pass ALL current compile params (auto-populate mode).",
-              "type": "object"
-            },
-            "program": {
-              "description": "The name of an entry in [`Manifest::programs`]. Give this or `simf`.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "simf": {
-              "description": "Path to the `.simf` file, relative to the manifest. Give this or `program`.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "simf_hash": {
-              "description": "The content hash of `simf`, as in [`ProgramDef::hash`].",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "simplicity_hl_version": {
-              "description": "The SimplicityHL versions `simf` is written for.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "type": {
-              "enum": [
-                "tapleaf"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`sha256(scriptPubKey)` of an address — the exact value the Simplicity `output_script_hash` / `input_script_hash` jets return for a UTXO paying it.\n\nAn address and its script hash are two views of one destination: the covenant commits to the hash, the transaction pays to the address, and if they ever disagree the spend fails on-chain. Deriving one from the other is the only way to keep that true — a manifest that asks for both separately is asking to be given two values that must match and cannot be checked.\n\nBlinding is irrelevant here: a confidential address has the same scriptPubKey as its unconfidential form, so both hash alike (`script_hash_of_address` pins this).",
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "address": {
-              "description": "An address, or a reference resolving to one (`params.payout_address`).",
-              "type": "string"
-            },
-            "type": {
-              "enum": [
-                "script_hash"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "address",
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A value a **hook** supplies later in this run — declared here, set by an `on_resolved` / `on_pre_broadcast` block targeting `params.<name>`.\n\nThis exists so a hook cannot invent an identifier. Without it, `\"set\": { \"params.YES_TOKN_ASSET\": \"asset\" }` is accepted, fills a slot nobody reads, and surfaces as a wrong covenant address much later; with it, `validate` rejects the typo and the declaration carries the `type` that byte-order handling depends on.\n\nIt lives under `compute` rather than as a separate `deferred: true` flag because `compute` already means exactly \"this value is derived, do not prompt for it\" — the only thing that differs here is *who* derives it. A second flag would need its own prompt-suppression path and would have to define what it means alongside a `compute` that is also present.",
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "type": {
-              "enum": [
-                "hook"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A value taken from the executing wallet rather than the manifest.\n\nGrouped under one tag rather than spread across three so that \"is this wallet-derived?\" is a single check on `compute` before dispatching on `wallet` — and so adding a new wallet-derived value does not grow the top-level variant list.",
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "type": {
-              "enum": [
-                "wallet"
-              ],
-              "type": "string"
-            },
-            "wallet": {
-              "$ref": "#/definitions/WalletValue"
-            }
-          },
-          "required": [
-            "type",
-            "wallet"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Call a named function in a `.simf` file after inputs are resolved. The function is compiled with `compile_params` as param:: constants. Its runtime input is read from `input` (a dot-path into ctx, e.g. `\"params.STATE_BYTES\"`). The return value is stored as the param value.",
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "compile_params": {
-              "default": [],
-              "description": "Compile-time param names from ctx to pass as `param::` constants to the function.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "fn": {
-              "default": null,
-              "description": "Name of the function to call. If omitted the file must define exactly one function.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "input": {
-              "description": "Dot-path to the runtime input value, e.g. `\"params.STATE_BYTES\"`. Omit for zero-argument functions.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "program": {
-              "description": "The name of an entry in [`Manifest::programs`]. Give this or `simf`.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "simf": {
-              "description": "Path to the `.simf` file, relative to the manifest. Give this or `program`.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "simf_hash": {
-              "description": "The content hash of `simf`, as in [`ProgramDef::hash`].",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "simplicity_hl_version": {
-              "description": "The SimplicityHL versions `simf` is written for.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "type": {
-              "enum": [
-                "simf_fn"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        }
-      ]
+      "description": "Where this output's value goes. A string is `change` (wallet change, amount auto-computed), `wallet` (a fresh receive address), or an address / expression in braces (`{params.X}`) that gives one."
     },
     "ParamDef": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
+        },
+        "$description": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "compute": {
           "anyOf": [
@@ -904,7 +656,7 @@
               "type": "null"
             }
           ],
-          "description": "How this param's value is derived. When present the user is never prompted.\n\nEither a bare expression string — `\"instance.PRINCIPAL_AMOUNT * 2\"` — or a structured spec for the cases an expression cannot express (`tapleaf`, `simf_fn`). The bare form is what `formula` used to be; they were two ways to say \"this value is computed, do not ask\", so they are now one."
+          "description": "How this param's value is derived. When present the user is never prompted.\n\nEither an expression in braces — `\"{instance.PRINCIPAL_AMOUNT * 2}\"` — or a structured spec for the cases an expression cannot express (`tapleaf`, `simf_fn`). The bare form is what `formula` used to be; they were two ways to say \"this value is computed, do not ask\", so they are now one."
         },
         "default": {
           "description": "Default value shown as a pre-fill in the prompt.",
@@ -913,276 +665,22 @@
             "null"
           ]
         },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "type": {
           "type": "string"
         }
       },
       "required": [
-        "type"
-      ],
-      "type": "object"
-    },
-    "ProgramDef": {
-      "additionalProperties": false,
-      "description": "One entry of [`Manifest::programs`]: a Simplicity program file and what pins it.",
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "hash": {
-          "description": "The file's content hash, self-describing: `\"sha256:<lowercase hex>\"`, over the file's exact bytes. Optional while developing; a manifest with an unhashed program is *unpinned*, which wallets refuse.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "simplicity_hl_version": {
-          "description": "The SimplicityHL versions this program is written for, as a semver requirement. Overrides [`SimplicityHl::version`].",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source": {
-          "description": "Path to the `.simf` file, relative to the manifest.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "source"
-      ],
-      "type": "object"
-    },
-    "RangeproofEmbed": {
-      "description": "A message to carry inside this confidential output's value rangeproof (about 3125 bytes, at no cost in transaction size or fee, readable only by the holder of the output's blinding key). A string is UTF-8 text with references resolved; an object carries exactly one of `message`, `data` (OP_RETURN-style raw bytes) or `nostr` (event fields, signed at build time).",
-      "oneOf": [
-        {
-          "type": "string"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "message": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "message"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "data": {}
-          },
-          "required": [
-            "data"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "$comment": {
-              "description": "Documentation only; ignored by the engine.",
-              "type": "string"
-            },
-            "nostr": {
-              "$ref": "#/definitions/NostrEmbed"
-            }
-          },
-          "required": [
-            "nostr"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "SimplicityHl": {
-      "additionalProperties": false,
-      "description": "SimplicityHL toolchain settings — how the `.simf` programs are compiled, as distinct from what the protocol does.",
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
-        "debug_symbols": {
-          "default": false,
-          "description": "Whether covenant `.simf` programs are compiled with debug symbols included.\n\nThis changes the program's CMR **and therefore every covenant address**, because `assert!`/`panic!` embed source info into `fail`-node commitments. Set it to match the toolchain of any protocol this manifest must interoperate with — e.g. `true` for simplicity-lending / `smplx-sdk`, which compiles with debug symbols on.\n\nDefaults to `false` (production; debug symbols are a transitional feature).",
-          "type": "boolean"
-        },
-        "unstable_features": {
-          "description": "Unstable SimplicityHL compiler features this manifest's programs are allowed to use — the manifest form of `simc -Z <name>`, one entry per feature:\n\n```json \"simplicity_hl\": { \"unstable_features\": [\"enums\"] } ```\n\nThe compiler rejects gated syntax unless the feature is enabled, so a program using `enum` fails to compile until `\"enums\"` is listed here. Enabling a feature the programs don't use is harmless: this only lifts a restriction, it never changes generated code, and therefore never changes a CMR or covenant address.\n\nManifest-wide rather than per-`utxo_type`, mirroring `simc`'s own per-invocation `-Z` flag — the whole point of a gate is that a reader can see, in one place, which unstable syntax this protocol depends on.\n\nDefaults to empty: nothing unstable is enabled.",
-          "items": {
-            "$ref": "#/definitions/UnstableFeatureName"
-          },
-          "type": "array"
-        },
-        "version": {
-          "description": "The SimplicityHL versions every program in this manifest is written for, as a semver requirement (`\"0.7.1\"` means `^0.7.1`, as in Cargo and in SimplicityHL's own `simc \"<range>\";` directive).\n\nA per-program `simplicity_hl_version` overrides this, and this overrides a program's own `simc` directive. It can only *narrow* that directive, never widen it: the compiler still refuses a source whose directive it does not satisfy. What this adds is a requirement a wallet can check from the manifest alone, and one that covers sources which cannot be edited to carry a directive — a byte-exact copy of another protocol's program, say, where any added line would move every debug-symbol position and with it the program's address.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "TapleafParam": {
-      "additionalProperties": false,
-      "description": "A single entry in a `ParamCompute::Tapleaf` params map. Combines the value reference (compile-param name or literal) with an optional type hint.",
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
-        "type": {
-          "description": "Manifest type, e.g. `\"liquid.asset_id\"`, `\"u64\"`, `\"bool\"`. When absent, the type is inferred from the compile-param of the same name.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "value": {
-          "description": "A compile-param name reference OR a string literal like `\"1\"`, `\"true\"`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "value"
-      ],
-      "type": "object"
-    },
-    "TaprootLeafKind": {
-      "description": "The hashing scheme for a [`TaprootLeafSpec`]'s payload.",
-      "oneOf": [
-        {
-          "description": "Elements taproot data leaf — the only scheme the engine implements.",
-          "enum": [
-            "tapdata"
-          ],
-          "type": "string"
-        }
-      ]
-    },
-    "TaprootLeafPayloadItem": {
-      "anyOf": [
-        {
-          "description": "Hex literal taken as raw bytes, e.g. \"0x01\". Whole bytes only.",
-          "pattern": "^(?:0[xX])?(?:[0-9a-fA-F]{2})*$",
-          "type": "string"
-        },
-        {
-          "description": "Computed value, resolved against the run's params/instance fields and encoded per `type` / `endian` / `pad_to`.",
-          "properties": {
-            "align": {
-              "description": "Which end of the padded field the value occupies. Defaults to `right`.",
-              "enum": [
-                "left",
-                "right"
-              ]
-            },
-            "endian": {
-              "description": "Byte order for the integer types. Defaults to little-endian.",
-              "enum": [
-                "be",
-                "le"
-              ]
-            },
-            "pad_to": {
-              "description": "Pad the encoded value to this width in bytes — 32 for a slot the program hashes with `sha_256_ctx_8_add_32`.",
-              "type": "integer"
-            },
-            "type": {
-              "enum": [
-                "u8",
-                "u16",
-                "u32",
-                "u64",
-                "bytes32",
-                "bytes",
-                "pubkey"
-              ]
-            },
-            "value": {
-              "description": "`params.X`, `instance.X`, `<input_id>.<field>`, a bare param name, or a literal.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "value"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Reference to a `state_vars` entry; its `default_value` is encoded as a single u8.",
-          "properties": {
-            "state_var": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "state_var"
-          ],
-          "type": "object"
-        }
-      ],
-      "description": "One item of a taproot leaf payload. Items are concatenated, in order, into the bytes that get hashed as the leaf."
-    },
-    "TaprootLeafSpec": {
-      "additionalProperties": false,
-      "description": "Describes one additional taproot leaf appended to the Simplicity program leaf.\n\nEach leaf's payload is hashed as `tapdata` — `SHA256(SHA256(\"TapData\") ‖ SHA256(\"TapData\") ‖ payload)`, which is the value a program computes with `jet::tapdata_init()`, `sha_256_ctx_8_add_*` and `finalize` — then folded into the tap tree with `TapBranch/elements` in declaration order, matching `jet::build_tapbranch`. The payload's **width must match what the `.simf` hashes**: `sha_256_ctx_8_add_32` wants exactly 32 bytes, `add_8` exactly 8. A mismatch yields a perfectly valid address that the covenant then refuses to recognize as its own.",
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
-        "payload": {
-          "description": "Ordered payload items, concatenated into this leaf's byte string.",
-          "items": {
-            "$ref": "#/definitions/TaprootLeafPayloadItem"
-          },
-          "type": "array"
-        },
-        "type": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/TaprootLeafKind"
-            }
-          ],
-          "description": "How the payload is hashed. Only `tapdata` is implemented, and it was previously accepted as a free string — so any other spelling was silently hashed as tapdata anyway, producing an address whose derivation nobody had written down."
-        }
-      },
-      "required": [
-        "payload",
         "type"
       ],
       "type": "object"
     },
     "UiDetail": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
@@ -1231,30 +729,27 @@
       ],
       "description": "Per-input / per-output UI hint. Accepts either a bare label string (`\"collateral locked\"`) or a detailed object for finer control.\n\nHand-deserialized rather than `#[serde(untagged)]`: an untagged enum reports only `data did not match any variant of untagged enum UiSpec`, swallowing the real reason. Dispatching on the JSON shape lets `UiDetail`'s own error through, so a misspelled key names itself."
     },
-    "UnstableFeatureName": {
-      "description": "Unstable SimplicityHL compiler feature (`simc -Z <name>`).\n- imports — Module system syntax: 'use' imports, 'mod' modules, 'as' aliases, 'crate::' paths\n- enums — Enum syntax: 'enum' declarations and 'EnumName::Variant' match expressions",
-      "enum": [
-        "imports",
-        "enums"
-      ],
-      "type": "string"
-    },
     "UtxoParamDef": {
       "additionalProperties": false,
       "description": "One entry of a [`UtxoType::params`] interface.",
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
         },
-        "default": {
-          "description": "Value to use when a site binds no `args` entry for this param.\n\nEvaluated in **instance scope**: a literal, or `instance.X` naming a field fixed when the contract was instantiated. Action scope is deliberately unreachable — a value that varies per run is exactly what a site must bind explicitly.\n\nWithout a default, every site must bind it, and `validate` says which ones don't.",
+        "$description": {
           "type": [
             "string",
             "null"
           ]
         },
-        "description": {
+        "default": {
+          "description": "Value to use when a site binds no `args` entry for this param.\n\nEvaluated in **instance scope**: a literal, or `\"{instance.X}\"` naming a field fixed when the contract was instantiated. Action scope is deliberately unreachable — a value that varies per run is exactly what a site must bind explicitly.\n\nWithout a default, every site must bind it, and `validate` says which ones don't.",
           "type": [
             "string",
             "null"
@@ -1270,108 +765,34 @@
       ],
       "type": "object"
     },
-    "UtxoScript": {
-      "additionalProperties": false,
-      "properties": {
-        "$comment": {
-          "description": "Documentation only; ignored by the engine.",
-          "type": "string"
-        },
-        "compile_params": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {},
-          "description": "Per-utxo-type compile param remappings: simf_param_name → compile_param_reference. e.g. `{ \"SCRIPT_HASH\": \"LENDING_COV_HASH\" }` passes the value of LENDING_COV_HASH to the simf as SCRIPT_HASH.",
-          "type": "object"
-        },
-        "extra_leaves": {
-          "items": {
-            "$ref": "#/definitions/TaprootLeafSpec"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "program": {
-          "description": "The name of an entry in [`Manifest::programs`]. Give this or `source`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "simplicity_hl_version": {
-          "description": "The SimplicityHL versions `source` is written for, as in [`ProgramDef::simplicity_hl_version`].",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source": {
-          "description": "Path to the `.simf` file, relative to the manifest. Give this or `program`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source_hash": {
-          "description": "The content hash of `source`, as in [`ProgramDef::hash`].",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "type": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "type"
-      ],
-      "type": "object"
-    },
     "UtxoType": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
       "properties": {
         "$comment": {
           "description": "Documentation only; ignored by the engine.",
           "type": "string"
         },
-        "asset": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "description": {
+        "$description": {
+          "default": "",
           "type": "string"
         },
         "params": {
           "additionalProperties": {
             "$ref": "#/definitions/UtxoParamDef"
           },
-          "description": "This type's parameter interface — everything the address derivation may read.\n\nDeclaring it switches the type to a **closed scope**: `script.compile_params` and `extra_leaves` resolve `params.X` against *these* params and nothing else. A site binds them with `args` (`{\"utxo_type\": \"t\", \"args\": {\"STATE\": \"params.x\"}}`), whose values are expressions evaluated in the *action's* scope.\n\nWithout it, the type keeps the legacy behaviour: leaves and compile params resolve against whatever is ambient at each mention. That is what makes one `utxo_type` derive two different addresses in two actions — `params.foo` means one thing where the action declares `foo` and something else where it does not — with no error, because an address is a hash and a wrong one looks exactly like a right one.",
+          "description": "This type's parameter interface — everything the address derivation may read.\n\nDeclaring it switches the type to a **closed scope**: `script.compile_params` and `extra_leaves` resolve `params.X` against *these* params and nothing else. A site binds them with `args` (`{\"utxo_type\": \"t\", \"args\": {\"STATE\": \"{params.x}\"}}`), whose values are expressions evaluated in the *action's* scope.\n\nWithout it, the type keeps the legacy behaviour: leaves and compile params resolve against whatever is ambient at each mention. That is what makes one `utxo_type` derive two different addresses in two actions — `params.foo` means one thing where the action declares `foo` and something else where it does not — with no error, because an address is a hash and a wrong one looks exactly like a right one.",
           "type": [
             "object",
             "null"
           ]
         },
-        "script": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/UtxoScript"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "state_vars": true
       },
-      "required": [
-        "description"
-      ],
       "type": "object"
     },
     "WalletValue": {
@@ -1401,10 +822,21 @@
       ]
     }
   },
+  "patternProperties": {
+    "^(liquid|issuance|embed|nostr|simplicity|simplicityhl|sof)\\.": {},
+    "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+    "^\\$": {}
+  },
   "properties": {
     "$comment": {
       "description": "Documentation only; ignored by the engine.",
       "type": "string"
+    },
+    "$description": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "$schema": {
       "description": "Editor hint pointing at this schema; ignored by the engine.",
@@ -1438,47 +870,20 @@
         "null"
       ]
     },
-    "description": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "manifest_version": {
       "description": "Version of the manifest **format** this file is written against, as specified by ELIP-205 — not the version of any tool that reads it. Checked against [`FORMAT_VERSION`] at parse time; see [`check_format_version`] for the compatibility rule.",
       "type": "string"
-    },
-    "programs": {
-      "additionalProperties": {
-        "$ref": "#/definitions/ProgramDef"
-      },
-      "description": "Named Simplicity programs, each pinned by hash and optionally by compiler version.\n\nOne of two ways to reference a program: a `utxo_type` script or a computed param names an entry here with `\"program\"`, instead of giving a `source` / `simf` path directly. Both forms may be mixed; see [`crate::programs`].",
-      "type": [
-        "object",
-        "null"
-      ]
     },
     "protocol": {
       "type": "string"
     },
     "requires": {
-      "description": "Ledger features this manifest depends on that [`Manifest::chain`] does not already settle, e.g. `[\"simplicity\"]` or `[\"simplicity\", \"custom::my-feature\"]`.\n\nDeliberately narrow. Whether outputs carry an asset id, whether amounts can be blinded, whether issuance exists — all of that follows from `chain`, so listing it here would be a restatement that can disagree with itself. What is left is the residue the chain does not answer: `simplicity`, which is live on Elements but a soft fork on Bitcoin, and namespaced third-party features this crate cannot know about. See [`crate::chain`].\n\n`validate` checks it both ways — a covenant manifest that omits `simplicity` is an error, and declaring what nothing uses is a warning — because both mistakes are real: the first passes a target check and then fails at broadcast, and the second makes a manifest look less portable than it is.\n\nThe empty default is the honest one and the useful one. A manifest that declares nothing is claiming to need nothing a stock node lacks — which is exactly the manifest that can target Bitcoin today, with no Simplicity activation.",
+      "description": "The extensions this manifest needs, e.g. `[\"liquid\"]` or `[\"simplicityhl\", \"acme::memo\"]`.\n\nEvery entry is must-understand: a wallet that does not implement one refuses the manifest.\n\nA manifest uses an extension if any key, or any param `type`, starts with the extension's prefix (`liquid.asset`), and each one it uses is listed here by name. Listing one never lists another: a manifest with `issuance.` and `liquid.` fields lists both. `validate` reports one that is used and not listed, because that passes a target check and then fails in the build. Listing what nothing uses is allowed.\n\nThe empty default is the honest one and the useful one. A manifest that lists nothing describes a transaction in one coin with visible amounts — which is exactly the manifest that can target Bitcoin today, with no Simplicity activation.",
       "items": {
         "$ref": "#/definitions/Capability"
       },
       "type": "array",
       "uniqueItems": true
-    },
-    "simplicity_hl": {
-      "anyOf": [
-        {
-          "$ref": "#/definitions/SimplicityHl"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "SimplicityHL toolchain settings for this manifest's `.simf` programs."
     },
     "utxo_types": {
       "additionalProperties": {
@@ -1494,6 +899,6 @@
     "manifest_version",
     "protocol"
   ],
-  "title": "Transaction Manifest (txmanifest.json)",
+  "title": "Transaction Manifest (txmanifest.json): the core",
   "type": "object"
 }

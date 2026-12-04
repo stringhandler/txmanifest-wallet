@@ -19,7 +19,7 @@ use crate::chain::{Capabilities, Capability, ChainFamily};
 /// This is the version of the *file format*, not of this crate. The two move
 /// independently: a release that changes no format field leaves this alone, and a
 /// format change lands here whether or not the crate version moved with it.
-pub const FORMAT_VERSION: &str = "0.3.1";
+pub const FORMAT_VERSION: &str = "0.4.0";
 
 /// Split a version string into `(major, minor)`, ignoring the patch and any
 /// pre-release or build metadata.
@@ -76,6 +76,7 @@ pub struct Manifest {
     /// [`check_format_version`] for the compatibility rule.
     pub manifest_version: String,
     pub protocol: String,
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Which ledger this protocol is written for: `"elements"` (or its alias `"liquid"`)
     /// or `"bitcoin"`. Defaults to [`ChainFamily::DEFAULT`] when absent.
@@ -84,33 +85,44 @@ pub struct Manifest {
     /// Liquid testnet, and pinning one here would be wrong. The wallet's config picks the
     /// concrete [`crate::chain::Network`].
     pub chain: Option<ChainFamily>,
-    /// Ledger features this manifest depends on that [`Manifest::chain`] does not already
-    /// settle, e.g. `["simplicity"]` or `["simplicity", "custom::my-feature"]`.
+    /// The extensions this manifest needs, e.g. `["liquid"]` or
+    /// `["simplicityhl", "acme::memo"]`.
     ///
-    /// Deliberately narrow. Whether outputs carry an asset id, whether amounts can be
-    /// blinded, whether issuance exists — all of that follows from `chain`, so listing it
-    /// here would be a restatement that can disagree with itself. What is left is the
-    /// residue the chain does not answer: `simplicity`, which is live on Elements but a
-    /// soft fork on Bitcoin, and namespaced third-party features this crate cannot know
-    /// about. See [`crate::chain`].
+    /// Every entry is must-understand: a wallet that does not implement one refuses the
+    /// manifest.
     ///
-    /// `validate` checks it both ways — a covenant manifest that omits `simplicity` is an
-    /// error, and declaring what nothing uses is a warning — because both mistakes are
-    /// real: the first passes a target check and then fails at broadcast, and the second
-    /// makes a manifest look less portable than it is.
+    /// A manifest uses an extension if any key, or any param `type`, starts with the
+    /// extension's prefix (`liquid.asset`), and each one it uses is listed here by name.
+    /// Listing one never lists another: a manifest with `issuance.` and `liquid.` fields
+    /// lists both. `validate` reports one that is used and not listed, because that
+    /// passes a target check and then fails in the build. Listing what nothing uses is
+    /// allowed.
     ///
-    /// The empty default is the honest one and the useful one. A manifest that declares
-    /// nothing is claiming to need nothing a stock node lacks — which is exactly the
-    /// manifest that can target Bitcoin today, with no Simplicity activation.
+    /// The empty default is the honest one and the useful one. A manifest that lists
+    /// nothing describes a transaction in one coin with visible amounts — which is
+    /// exactly the manifest that can target Bitcoin today, with no Simplicity activation.
     #[serde(default)]
     pub requires: Capabilities,
+    /// The extensions this manifest's keys use: every prefixed key and every prefixed
+    /// param `type`. Read off the document by [`Manifest::from_json_str`], not written in it.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub uses: Capabilities,
+    /// Strings written like a name (`params.x`) but without braces, as `(location, text)`.
+    /// Each is literal text, which is rarely what its author meant, so `validate` warns
+    /// about them. Read off the document by [`Manifest::from_json_str`].
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub unbraced: Vec<(String, String)>,
     /// SimplicityHL toolchain settings for this manifest's `.simf` programs.
+    #[serde(rename = "simplicityhl.compiler")]
     pub simplicity_hl: Option<SimplicityHl>,
     /// Named Simplicity programs, each pinned by hash and optionally by compiler version.
     ///
     /// One of two ways to reference a program: a `utxo_type` script or a computed param
     /// names an entry here with `"program"`, instead of giving a `source` / `simf` path
     /// directly. Both forms may be mixed; see [`crate::programs`].
+    #[serde(rename = "simplicityhl.programs")]
     pub programs: Option<BTreeMap<String, ProgramDef>>,
     pub utxo_types: Option<BTreeMap<String, UtxoType>>,
     /// Standalone actions that require no template instance (e.g. Prepare).
@@ -237,34 +249,171 @@ fn unstable_feature_descriptions() -> String {
     out
 }
 
-/// Structural keys an author may place in a manifest that carry no protocol meaning
-/// and are stripped before deserialization.
+/// The marker that makes a key an annotation: `$comment`, `$schema`, `$description`,
+/// `$acme::registry.icon`.
 ///
-/// Every model type is `deny_unknown_fields`, so without this an unremarkable
-/// authoring convention would be a hard parse error:
-///
-/// - `$comment` — JSON has no comment syntax, so manifests carry prose here. Legal in
-///   *any* object, at any depth.
-/// - `$schema` — the editor hint pointing at the published schema (see
-///   [`crate::schema::SCHEMA_ID`]). Conventionally only at the top level, but stripped
-///   anywhere so it never becomes a foot-gun.
-///
-/// The generated schema re-admits both explicitly; see `crate::schema`.
-pub const STRIPPED_KEYS: [&str; 2] = ["$comment", "$schema"];
+/// An annotation is left out of the manifest id, needs no entry in `requires`, and is
+/// removed before anything that builds or displays a transaction sees the manifest, so it
+/// cannot change one. See `docs/decisions/0003-annotations-and-manifest-id.md`.
+pub const ANNOTATION_MARKER: char = '$';
 
-/// Recursively drop [`STRIPPED_KEYS`] entries from a JSON tree.
-fn strip_authoring_keys(value: &mut serde_json::Value) {
+/// The one annotation the model keeps: developer prose, shown by tools that list or
+/// document a manifest and never on a confirmation screen. It is kept only where the
+/// format defines it; anywhere else it is an unknown key like any other.
+pub const DESCRIPTION_KEY: &str = "$description";
+
+/// Whether `key` is an annotation.
+pub fn is_annotation(key: &str) -> bool {
+    key.starts_with(ANNOTATION_MARKER)
+}
+
+/// Remove what the model never reads, and note which extensions the manifest uses.
+///
+/// - Every annotation goes, at any depth, except [`DESCRIPTION_KEY`].
+/// - Every field of a proprietary extension (`acme::memo.text`) goes too. This build
+///   cannot act on one, so the extension must be in `requires`, where a target that does
+///   not provide it refuses the manifest.
+///
+/// `uses` collects the extension of every prefixed key and of every prefixed param
+/// `type`, which is the whole definition of a manifest using an extension.
+fn strip_and_scan(value: &mut serde_json::Value, uses: &mut Capabilities) {
     match value {
         serde_json::Value::Object(map) => {
-            for key in STRIPPED_KEYS {
-                map.remove(key);
+            map.retain(|key, _| key == DESCRIPTION_KEY || !is_annotation(key));
+            let mut proprietary = Vec::new();
+            for (key, nested) in map.iter() {
+                match Capability::of_key(key) {
+                    Some(ext) => {
+                        if !ext.is_core() {
+                            proprietary.push(key.clone());
+                        }
+                        uses.insert(ext);
+                    }
+                    None => {
+                        if key == "type" {
+                            if let Some(ext) = nested.as_str().and_then(Capability::of_key) {
+                                uses.insert(ext);
+                            }
+                        }
+                    }
+                }
+            }
+            for key in proprietary {
+                map.remove(&key);
             }
             for nested in map.values_mut() {
-                strip_authoring_keys(nested);
+                strip_and_scan(nested, uses);
             }
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_authoring_keys),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| strip_and_scan(v, uses)),
         _ => {}
+    }
+}
+
+/// What the braces in a string mean, which depends only on where the string is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Braces {
+    /// A value: in braces it is one expression, and otherwise it has no brace.
+    Value,
+    /// Text with expressions set into it: an action's `intent`, and a SimplicityHL
+    /// witness's `value`. Each `{...}` is an expression where it stands.
+    Template,
+    /// An expression already: `{ "expr": ... }` says so with its key and takes no braces.
+    Expression,
+    /// Words for a person, which the wallet shows and never evaluates: `ui`, and the
+    /// description of anything.
+    Prose,
+}
+
+/// Hold every string in a manifest to the rule for braces (`docs/expressions.md`, "Where
+/// expressions appear"), and collect the strings that look as if their braces were
+/// forgotten.
+///
+/// The rule is about the text, so it is checked on the text: no field's type is needed
+/// to know whether its string is computed.
+fn check_braces(
+    value: &serde_json::Value,
+    path: &mut Vec<String>,
+    braces: Braces,
+    unbraced: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, nested) in map {
+                let within = match (braces, key.as_str()) {
+                    (Braces::Prose, _) => Braces::Prose,
+                    (_, "ui") => Braces::Prose,
+                    (_, key) if is_annotation(key) => Braces::Prose,
+                    (_, "intent") => Braces::Template,
+                    (_, "expr") => Braces::Expression,
+                    // A witness's `value` is SimplicityHL text; everything else about a
+                    // witness, such as the key that signs, is an ordinary value.
+                    (_, "value") if path.iter().any(|p| p == "simplicityhl.witnesses") => {
+                        Braces::Template
+                    }
+                    _ => Braces::Value,
+                };
+                path.push(key.clone());
+                check_braces(nested, path, within, unbraced)?;
+                path.pop();
+            }
+            Ok(())
+        }
+        serde_json::Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                path.push(i.to_string());
+                check_braces(item, path, braces, unbraced)?;
+                path.pop();
+            }
+            Ok(())
+        }
+        serde_json::Value::String(text) => {
+            let at = || path.join(".");
+            match braces {
+                Braces::Prose => {}
+                Braces::Value => {
+                    crate::eval::written(text).map_err(|e| format!("{}: {e}", at()))?;
+                    let rooted = text.strip_prefix('$').unwrap_or(text);
+                    if ["params.", "instance.", "inputs."]
+                        .iter()
+                        .any(|root| rooted.starts_with(root))
+                    {
+                        unbraced.push((at(), text.clone()));
+                    }
+                }
+                Braces::Expression => {
+                    if text.contains(['{', '}']) {
+                        return Err(format!(
+                            "{}: '{text}' is given as an expression already, so it takes no \
+                             braces",
+                            at()
+                        ));
+                    }
+                }
+                Braces::Template => {
+                    for part in crate::eval::template_parts(text) {
+                        match part {
+                            crate::eval::TemplatePart::Text(t) if t.contains(['{', '}']) => {
+                                return Err(format!(
+                                    "{}: '{text}' has a brace with no partner. Each \
+                                     expression in it is written `{{...}}`",
+                                    at()
+                                ));
+                            }
+                            crate::eval::TemplatePart::Expression(e) if e.trim().is_empty() => {
+                                return Err(format!(
+                                    "{}: '{text}' has braces with nothing in them",
+                                    at()
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -273,9 +422,15 @@ impl Manifest {
     /// prefer it over `serde_json::from_str` so every caller gets the same
     /// treatment.
     ///
-    /// Two things happen here that a bare `from_str` does not do:
-    /// 1. [`STRIPPED_KEYS`] (`$comment`, `$schema`) are removed at any depth.
-    /// 2. Everything else is parsed with `deny_unknown_fields`, so a key the
+    /// What happens here that a bare `from_str` does not do:
+    /// 1. `manifest_version` is checked first, so a manifest in another format is refused
+    ///    for that reason and not for the first field that moved.
+    /// 2. Annotations (`$comment`, `$schema`, any other `$` key) are removed at any depth,
+    ///    and so are the fields of proprietary extensions.
+    /// 3. The extensions the manifest uses are read off its keys ([`Manifest::uses`]).
+    ///    Every string is held to the rule for braces, which decides whether it is an
+    ///    expression.
+    /// 4. Everything else is parsed with `deny_unknown_fields`, so a key the
     ///    model does not know is a hard error rather than a silent no-op. A
     ///    misspelled `create_instance` used to parse fine and then simply never
     ///    fire; now it fails loudly at load time.
@@ -283,13 +438,110 @@ impl Manifest {
         use serde::de::Error as _;
 
         let mut value: serde_json::Value = serde_json::from_str(raw)?;
-        strip_authoring_keys(&mut value);
-        let manifest: Self = serde_json::from_value(value)?;
-        // Checked here rather than in `validate` so that no caller can reach a parsed
-        // Manifest without it having happened — `validate` is a command a user may never
-        // run, and every other entry point funnels through this one.
+        // Checked before anything else is judged, and here rather than in `validate` so
+        // that no caller can reach a parsed Manifest without it having happened.
+        if let Some(declared) = value.get("manifest_version").and_then(|v| v.as_str()) {
+            check_format_version(declared).map_err(serde_json::Error::custom)?;
+        }
+        let mut uses = Capabilities::none();
+        strip_and_scan(&mut value, &mut uses);
+        // Which strings are expressions is settled by their braces alone, so a misplaced
+        // brace is refused here, before any field is read as one thing or the other.
+        let mut unbraced = Vec::new();
+        check_braces(&value, &mut Vec::new(), Braces::Value, &mut unbraced)
+            .map_err(serde_json::Error::custom)?;
+        // An extension this build does not implement is refused by name, before its
+        // fields are met as unknown keys.
+        let listed: Capabilities = match value.get("requires") {
+            Some(r) => serde_json::from_value(r.clone())?,
+            None => Capabilities::none(),
+        };
+        for ext in listed.iter().chain(uses.iter()) {
+            if *ext == Capability::SOF {
+                return Err(serde_json::Error::custom(
+                    "this manifest uses the `sof` extension, which this build does not \
+                     implement",
+                ));
+            }
+        }
+        let mut manifest: Self = serde_json::from_value(value)?;
         check_format_version(&manifest.manifest_version).map_err(serde_json::Error::custom)?;
+        manifest.uses = uses;
+        manifest.unbraced = unbraced;
+        manifest.finalize().map_err(serde_json::Error::custom)?;
         Ok(manifest)
+    }
+
+    /// Fill the fields the engine reads from the ones the format writes.
+    ///
+    /// A few things are spelled in a manifest as two prefixed keys where the engine wants
+    /// one value: an action's change policy, and an input's issuance. They are combined
+    /// here, once, so that nothing downstream has to know both spellings.
+    fn finalize(&mut self) -> Result<(), String> {
+        let mut actions: Vec<(String, &mut Action)> = self
+            .actions
+            .iter_mut()
+            .map(|(n, a)| (format!("actions.{n}"), a))
+            .collect();
+        for (cname, cdef) in self.contract_templates.iter_mut().flatten() {
+            for (aname, action) in cdef.actions.iter_mut() {
+                actions.push((
+                    format!("contract_templates.{cname}.actions.{aname}"),
+                    action,
+                ));
+            }
+        }
+        for (loc, action) in actions {
+            action.allow_change = match (action.allow_change_coin, action.allow_change_assets) {
+                (false, None) => AllowChange::None,
+                (true, None) => AllowChange::LbtcOnly,
+                (true, Some(AllowChangeAssets::Any)) => AllowChange::Any,
+                (false, Some(_)) => {
+                    return Err(format!(
+                        "{loc}: \"liquid.allow_change_assets\" needs \"allow_change\": true; \
+                         it widens which assets may come back as change, and does not turn \
+                         change on"
+                    ))
+                }
+            };
+            for input in action.inputs.iter_mut().flatten() {
+                let at = format!("{loc}.inputs.{}", input.id);
+                let tagged = |kind: &str, body: &serde_json::Value| {
+                    let Some(obj) = body.as_object() else {
+                        return Err(format!("{at}.issuance.{kind} must be an object"));
+                    };
+                    if obj.contains_key("kind") {
+                        return Err(format!(
+                            "{at}.issuance.{kind} has a \"kind\"; the key already says which \
+                             kind of issuance this is"
+                        ));
+                    }
+                    let mut obj = obj.clone();
+                    obj.insert("kind".into(), kind.into());
+                    Ok(serde_json::Value::Object(obj))
+                };
+                input.issuance = match (&input.issuance_new, &input.issuance_reissue) {
+                    (None, None) => None,
+                    (Some(body), None) => Some(tagged("new", body)?),
+                    (None, Some(body)) => Some(tagged("reissue", body)?),
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "{at} has both \"issuance.new\" and \"issuance.reissue\"; an input \
+                             carries one issuance"
+                        ))
+                    }
+                };
+                if let Some(site) = input.utxo_source.as_object() {
+                    if site.contains_key("compile_params") {
+                        return Err(format!(
+                            "{at}.utxo_source: \"compile_params\" is written \
+                             \"simplicityhl.compile_params\""
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Find an action by name across all contract templates.
@@ -314,12 +566,13 @@ impl Manifest {
 pub struct ParamDef {
     #[serde(rename = "type")]
     pub type_: String,
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Default value shown as a pre-fill in the prompt.
     pub default: Option<String>,
     /// How this param's value is derived. When present the user is never prompted.
     ///
-    /// Either a bare expression string — `"instance.PRINCIPAL_AMOUNT * 2"` — or a
+    /// Either an expression in braces — `"{instance.PRINCIPAL_AMOUNT * 2}"` — or a
     /// structured spec for the cases an expression cannot express (`tapleaf`,
     /// `simf_fn`). The bare form is what `formula` used to be; they were two ways to
     /// say "this value is computed, do not ask", so they are now one.
@@ -327,16 +580,26 @@ pub struct ParamDef {
 }
 
 impl ComputeSpec {
-    /// The bare expression form, if this is one.
+    /// The expression, if this is one, without its braces.
     ///
-    /// `"a + b"` and `{ "type": "expr", "expr": "a + b" }` mean the same thing, so
+    /// `"{a + b}"` and `{ "expr": "a + b" }` mean the same thing, so
     /// both are reported here — callers evaluating an expression need not care which
     /// spelling the author used.
     pub fn as_expr(&self) -> Option<&str> {
         match self {
-            ComputeSpec::Expr(e) => Some(e.as_str()),
+            ComputeSpec::Expr(written) => crate::eval::expression_in(written),
             ComputeSpec::Compute(ParamCompute::Expr { expr }) => Some(expr.as_str()),
             ComputeSpec::Compute(_) => None,
+        }
+    }
+
+    /// The value itself, if this is a string that is not an expression: `"2"`.
+    pub fn as_literal(&self) -> Option<&str> {
+        match self {
+            ComputeSpec::Expr(written) if crate::eval::expression_in(written).is_none() => {
+                Some(written.as_str())
+            }
+            _ => None,
         }
     }
 
@@ -442,14 +705,14 @@ pub enum ParamCompute {
     /// Blinding is irrelevant here: a confidential address has the same scriptPubKey as
     /// its unconfidential form, so both hash alike (`script_hash_of_address` pins this).
     ScriptHash {
-        /// An address, or a reference resolving to one (`params.payout_address`).
+        /// An address, or an expression that gives one (`"{params.payout_address}"`).
         address: String,
     },
     /// A value a **hook** supplies later in this run — declared here, set by an
     /// `on_resolved` / `on_pre_broadcast` block targeting `params.<name>`.
     ///
     /// This exists so a hook cannot invent an identifier. Without it, `"set": {
-    /// "params.YES_TOKN_ASSET": "asset" }` is accepted, fills a slot nobody reads, and
+    /// "params.YES_TOKN_ASSET": "{asset}" }` is accepted, fills a slot nobody reads, and
     /// surfaces as a wrong covenant address much later; with it, `validate` rejects the
     /// typo and the declaration carries the `type` that byte-order handling depends on.
     ///
@@ -470,7 +733,7 @@ pub enum ParamCompute {
     },
     /// Call a named function in a `.simf` file after inputs are resolved.
     /// The function is compiled with `compile_params` as param:: constants.
-    /// Its runtime input is read from `input` (a dot-path into ctx, e.g. `"params.STATE_BYTES"`).
+    /// Its runtime input is read from `input` (an expression, e.g. `"{params.STATE_BYTES}"`).
     /// The return value is stored as the param value.
     SimfFn {
         /// Path to the `.simf` file, relative to the manifest. Give this or `program`.
@@ -487,7 +750,7 @@ pub enum ParamCompute {
         /// Compile-time param names from ctx to pass as `param::` constants to the function.
         #[serde(default)]
         compile_params: Vec<String>,
-        /// Dot-path to the runtime input value, e.g. `"params.STATE_BYTES"`.
+        /// The runtime input value, as an expression, e.g. `"{params.STATE_BYTES}"`.
         /// Omit for zero-argument functions.
         input: Option<String>,
     },
@@ -508,44 +771,98 @@ pub enum WalletValue {
     Address,
 }
 
-/// Normalize a compute spec object so the legacy discriminator key `lang` is
-/// accepted as an alias for `compute`. (serde's internal `tag` does not support
-/// `#[serde(alias)]`, so we rewrite the key before delegating to the derived impl.)
+/// The keys a structured compute spec may be written with, each naming one alternative,
+/// paired with the variant tag [`ParamCompute`] knows it by.
+///
+/// An alternative is a key and not a `type` value so that one an extension adds is a
+/// prefixed field like any other (`docs/decisions/0002-extensions.md`, point 7).
+pub const COMPUTE_FORMS: [(&str, &str); 6] = [
+    ("expr", "expr"),
+    ("wallet", "wallet"),
+    ("script_hash", "script_hash"),
+    ("hook", "hook"),
+    ("simplicityhl.tapleaf", "tapleaf"),
+    ("simplicityhl.simf_fn", "simf_fn"),
+];
+
+/// Read a compute spec object, `{ "<form>": <body> }`, into [`ParamCompute`].
+///
+/// The three one-value forms carry that value directly (`{"expr": "a + b"}`,
+/// `{"wallet": "key"}`, `{"script_hash": "params.addr"}`), `hook` carries an empty
+/// object, and the two program forms carry an object of their fields.
 fn normalize_compute_value<E: serde::de::Error>(
-    mut value: serde_json::Value,
+    value: serde_json::Value,
 ) -> Result<ParamCompute, E> {
-    if let Some(obj) = value.as_object_mut() {
-        // `lang` is always consumed here, never left in place: the variants are
-        // `deny_unknown_fields`, so a surviving `lang` would fail to deserialize.
-        // When both keys are present `type` wins and `lang` is simply dropped.
-        if let Some(lang) = obj.remove("lang") {
-            obj.entry("type".to_string()).or_insert(lang);
+    let forms = || {
+        COMPUTE_FORMS
+            .iter()
+            .map(|(key, _)| format!("\"{key}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let serde_json::Value::Object(obj) = value else {
+        return Err(E::custom("a compute spec object is expected"));
+    };
+    if obj.contains_key("type") || obj.contains_key("lang") {
+        return Err(E::custom(format!(
+            "a compute spec names its form with a key, not with \"type\": \
+             {{\"simplicityhl.tapleaf\": {{...}}}}, {{\"expr\": \"...\"}}. The forms are {}",
+            forms()
+        )));
+    }
+    let mut entries = obj.into_iter();
+    let (Some((key, body)), None) = (entries.next(), entries.next()) else {
+        return Err(E::custom(format!(
+            "a compute spec holds exactly one form; the forms are {}",
+            forms()
+        )));
+    };
+    let Some((_, tag)) = COMPUTE_FORMS.iter().find(|(k, _)| *k == key) else {
+        return Err(E::custom(format!(
+            "unknown compute form \"{key}\"; the forms are {}",
+            forms()
+        )));
+    };
+    let mut tagged = match (*tag, body) {
+        ("expr", body) => serde_json::json!({ "expr": body }),
+        ("wallet", body) => serde_json::json!({ "wallet": body }),
+        ("script_hash", body) => serde_json::json!({ "address": body }),
+        (_, serde_json::Value::Object(fields)) => serde_json::Value::Object(fields),
+        (_, other) => {
+            return Err(E::custom(format!(
+                "\"{key}\" holds an object, got {}",
+                json_type_name(&other)
+            )))
         }
-        // `simf` and `program` are both optional to serde, so that either form of program
-        // reference parses; exactly one is required, and checking it here keeps that a
-        // parse error naming the field rather than a failure much later in a run.
-        let kind = obj.get("type").and_then(|t| t.as_str()).unwrap_or_default();
-        if matches!(kind, "tapleaf" | "simf_fn") {
-            // `null` counts as absent: serde reads it as `None`, so a `"simf": null` that
-            // passed here would leave the compute naming no program at all.
-            let given = |key: &str| obj.get(key).is_some_and(|v| !v.is_null());
-            match (given("simf"), given("program")) {
-                (true, true) => {
-                    return Err(E::custom(format!(
-                        "a {kind} compute gives both \"simf\" and \"program\"; give one"
-                    )))
-                }
-                (false, false) => {
-                    return Err(E::custom(format!(
-                        "a {kind} compute needs \"simf\" (a path to a .simf file) or \
-                         \"program\" (the name of an entry in \"programs\")"
-                    )))
-                }
-                _ => {}
+    };
+    let fields = tagged.as_object_mut().expect("built as an object above");
+    if fields.contains_key("type") {
+        return Err(E::custom(format!("\"{key}\" has no \"type\" field")));
+    }
+    // `simf` and `program` are both optional to serde, so that either form of program
+    // reference parses; exactly one is required, and checking it here keeps that a
+    // parse error naming the field rather than a failure much later in a run.
+    if matches!(*tag, "tapleaf" | "simf_fn") {
+        // `null` counts as absent: serde reads it as `None`, so a `"simf": null` that
+        // passed here would leave the compute naming no program at all.
+        let given = |name: &str| fields.get(name).is_some_and(|v| !v.is_null());
+        match (given("simf"), given("program")) {
+            (true, true) => {
+                return Err(E::custom(format!(
+                    "a {key} compute gives both \"simf\" and \"program\"; give one"
+                )))
             }
+            (false, false) => {
+                return Err(E::custom(format!(
+                    "a {key} compute needs \"simf\" (a path to a .simf file) or \
+                     \"program\" (the name of an entry in \"simplicityhl.programs\")"
+                )))
+            }
+            _ => {}
         }
     }
-    ParamCompute::deserialize(value).map_err(E::custom)
+    fields.insert("type".into(), (*tag).into());
+    ParamCompute::deserialize(tagged).map_err(|e| E::custom(format!("{key}: {e}")))
 }
 
 /// The JSON type of a value, for error messages that say what was actually found.
@@ -576,6 +893,14 @@ pub struct TapleafParam {
 // ---------------------------------------------------------------------------
 // Action
 // ---------------------------------------------------------------------------
+
+/// The value of an action's `liquid.allow_change_assets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowChangeAssets {
+    /// A surplus in any asset may come back as undeclared change.
+    Any,
+}
 
 /// Which assets an action lets the engine return a surplus in, via a change output the
 /// manifest did not declare. See [`Action::allow_change`].
@@ -631,6 +956,7 @@ pub enum LockTime {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Action {
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Whether the engine may append a change output this action did not declare.
     ///
@@ -645,15 +971,23 @@ pub struct Action {
     /// is an error, and the action must size its inputs to what it spends. Relax it only
     /// where the surplus genuinely cannot be predicted:
     ///
-    /// - `"none"` (default) — no change may be added; any surplus is an error.
-    /// - `"lbtc_only"` — the engine may return an L-BTC surplus to the wallet. Use this
-    ///   for ordinary funding actions, where the fee is only known after the size is.
-    ///   A surplus in any other asset is still an error.
-    /// - `"any"` — the engine may return a surplus in any asset.
+    /// - `false` (default) — no change may be added; any surplus is an error.
+    /// - `true` — the engine may return a surplus in the chain's coin (on Liquid, the
+    ///   policy asset) to the wallet. Use this for ordinary funding actions, where the
+    ///   fee is only known after the size is. A surplus in any other asset is still an
+    ///   error, unless `liquid.allow_change_assets` says otherwise.
     ///
     /// This governs *undeclared* change. An output with `"destination": "change"` is
     /// declared, and permits change for its own asset regardless of this setting.
-    #[serde(default)]
+    #[serde(default, rename = "allow_change")]
+    pub allow_change_coin: bool,
+    /// `"any"` — with `allow_change` true, the engine may also return a surplus in any
+    /// other asset. From the `liquid` extension.
+    #[serde(rename = "liquid.allow_change_assets")]
+    pub allow_change_assets: Option<AllowChangeAssets>,
+    /// The two fields above as the one policy the engine reads. Filled at load.
+    #[serde(skip)]
+    #[schemars(skip)]
     pub allow_change: AllowChange,
     /// Runtime action parameters (Spec §5). Prompted, or set by hooks.
     pub params: Option<BTreeMap<String, ParamDef>>,
@@ -672,9 +1006,11 @@ pub struct Action {
     /// Constructor-only: defines the new instance written to the instance file.
     pub create_instance: Option<InstanceCreate>,
     /// One-line statement of what this action does, shown as the first clear-signing
-    /// screen. Supports `{ref}` and `{ref:symbol}` interpolation against the execution
-    /// context (see `preview::interpolate`); asset-typed refs must carry `:symbol` so a
-    /// wallet can substitute a friendly name (enforced by `validate::check_ui`).
+    /// screen. A template: each `{expression}` or `{expression:symbol}` in it is replaced
+    /// by its value (see `preview::interpolate`), the braces meaning what they mean in a
+    /// value. Asset-typed names must carry `:symbol` so a wallet can substitute a friendly
+    /// name, and every name must be one the action has (both enforced by
+    /// `validate::check_ui`).
     ///
     /// Named for the `intent` field in Ethereum's ERC-7730 clear-signing metadata,
     /// which plays the same role. Author-supplied, so only as trustworthy as the
@@ -783,9 +1119,11 @@ impl UiSpec {
 #[serde(deny_unknown_fields)]
 pub struct Input {
     pub id: String,
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// "wallet" or {"utxo_type": "..."} or conditional object
     pub utxo_source: serde_json::Value,
+    #[serde(rename = "liquid.asset")]
     pub asset: Option<serde_json::Value>,
     /// When `true`, the transaction proceeds even if this UTXO is not found. Spec §6.
     ///
@@ -803,8 +1141,8 @@ pub struct Input {
     /// on-chain failure. See `validate.rs` for where a static check belongs.
     pub required_index: Option<i64>,
     /// For `utxo_source: "wallet"` inputs: constrain coin selection to UTXOs whose
-    /// scriptPubKey equals this address's. A reference (`instance.X` / `params.X`) or a
-    /// literal address string. Use this to pin an input to a committed address — e.g. so a
+    /// scriptPubKey equals this address's. An expression (`"{instance.X}"` /
+    /// `"{params.X}"`) or a literal address string. Use this to pin an input to a committed address — e.g. so a
     /// covenant's collateral is spent from the exact address whose hash it commits to.
     pub from_address: Option<String>,
     pub amount_sat: Option<serde_json::Value>,
@@ -841,7 +1179,23 @@ pub struct Input {
     /// Failing that, the entropy may come from `provided_inputs.<input_id>.issuance_entropy`
     /// in the instance file. That works, but it travels with an outpoint override which
     /// pins the input for *every* action sharing its id — long after the pin is correct.
+    ///
+    /// Written in a manifest as one of two keys, `issuance.new` or `issuance.reissue`,
+    /// each holding the body without `kind`. This field is the two combined, with `kind`
+    /// restored, and is what the engine reads. Filled at load.
+    #[serde(skip)]
+    #[schemars(skip)]
     pub issuance: Option<serde_json::Value>,
+    /// A new asset issuance: `{ asset_amount_sat, inflation_amount_sat }`. From the
+    /// `issuance` extension.
+    #[serde(rename = "issuance.new")]
+    #[schemars(with = "Option<IssuanceNewBody>")]
+    pub issuance_new: Option<serde_json::Value>,
+    /// A reissuance: `{ asset_amount_sat, entropy, issued_asset }`. From the `issuance`
+    /// extension.
+    #[serde(rename = "issuance.reissue")]
+    #[schemars(with = "Option<IssuanceReissueBody>")]
+    pub issuance_reissue: Option<serde_json::Value>,
     /// Per-input `nSequence`. Drives BIP68 relative timelocks (the `check_lock_distance`
     /// / `check_lock_duration` Simplicity jets). Accepts:
     ///   - `{"relative_blocks": <expr>}`  — block-based relative lock (≤ 65535 blocks)
@@ -862,12 +1216,14 @@ pub struct Input {
     /// Nothing is inferred from an omission. Anything left out is an error, at
     /// `validate` time against the `.simf` and again at run time against the compiled
     /// program.
+    #[serde(rename = "simplicityhl.witnesses")]
     pub witnesses: Option<serde_json::Value>,
     /// Inline hook evaluated after this input's UTXO is resolved and its
     /// issuance attrs (asset, reissuance_token) are computed.
     pub on_resolved: Option<HookBlock>,
     /// The blinding factors of the covenant UTXO this input spends, when it is
     /// confidential. Both halves are required. See [`BlindingFactors`].
+    #[serde(rename = "liquid.blinding")]
     pub blinding: Option<BlindingFactors>,
     /// Clear-signing UI hint for this input (net-effect debit line).
     pub ui: Option<UiSpec>,
@@ -914,10 +1270,12 @@ impl Input {
 #[serde(deny_unknown_fields)]
 pub struct Output {
     pub id: String,
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Where this output's value goes. See [`OutputDestination`] for the accepted forms.
     pub destination: OutputDestination,
     pub amount_sat: Option<serde_json::Value>,
+    #[serde(rename = "liquid.asset")]
     pub asset: Option<serde_json::Value>,
     pub optional: Option<bool>,
     /// Required transaction output index; same semantics and same caveat as
@@ -940,15 +1298,42 @@ pub struct Output {
     /// read the value and asset. `true` on a covenant output is not supported yet and is
     /// an error rather than a silent downgrade — the address it produces would be right
     /// and the UTXO at it unspendable by the paths that expect a commitment.
+    #[serde(rename = "liquid.confidential")]
     pub confidential: Option<bool>,
     /// Pin this confidential output's blinding factors instead of letting the builder
     /// pick them. See [`BlindingFactors`].
+    #[serde(rename = "liquid.blinding")]
     pub blinding: Option<BlindingFactors>,
     /// A message to carry inside this output's value rangeproof, readable only by the
     /// holder of the output's blinding key. See [`RangeproofEmbed`].
+    #[serde(rename = "embed.rangeproof")]
     pub rangeproof_embed: Option<RangeproofEmbed>,
     /// Clear-signing UI hint for this output (net-effect credit line).
     pub ui: Option<UiSpec>,
+}
+
+/// What an `issuance.new` holds. The engine reads the body as JSON; this type exists
+/// so that the schema names its fields.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct IssuanceNewBody {
+    /// How much of the new asset to create. An expression; may be `0`.
+    asset_amount_sat: Option<serde_json::Value>,
+    /// How many reissuance tokens to create. An expression; `0` fixes the supply.
+    inflation_amount_sat: Option<serde_json::Value>,
+}
+
+/// What an `issuance.reissue` holds. As [`IssuanceNewBody`], for the schema.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct IssuanceReissueBody {
+    /// How much more of the asset to create. An expression.
+    asset_amount_sat: Option<serde_json::Value>,
+    /// The entropy of the original issuance, or a reference resolving to it.
+    entropy: Option<serde_json::Value>,
+    /// The asset this reissues, as a check: the build is refused if the entropy does not
+    /// derive it.
+    issued_asset: Option<serde_json::Value>,
 }
 
 /// The blinding factors of one confidential output or input.
@@ -961,8 +1346,8 @@ pub struct Output {
 /// engine runs its own blinding pass whenever this field appears.
 ///
 /// Each factor is a 32-byte scalar written as a small decimal (`"1"`), a `0x`-prefixed
-/// hex string of up to 64 chars, or a reference (`params.X`, `instance.X`) resolving to
-/// either — which is how a factor an operator reads off an explorer or a side file
+/// hex string of up to 64 chars, or an expression (`"{params.X}"`, `"{instance.X}"`)
+/// giving either — which is how a factor an operator reads off an explorer or a side file
 /// reaches the build.
 ///
 /// **On an output** it pins what the builder would otherwise choose. Omitting one leaves
@@ -1000,7 +1385,7 @@ pub struct BlindingFactors {
 /// |---|---|
 /// | `"change"` | wallet change; the amount is whatever is left, so `amount_sat` is omitted |
 /// | `"wallet"` | a fresh receive address from this wallet |
-/// | any other string | an address, or a `params.X` / `instance.X` reference resolving to one |
+/// | any other string | an address, or an expression in braces that gives one: `"{params.X}"`, `"{instance.X}"` |
 /// | `{"utxo_type": "<name>"}` | the covenant address for that `utxo_type`; may carry per-site `compile_params` |
 /// | `{"script_hash": "<ref>"}` | P2TR built from a 32-byte script hash |
 /// | `{"type": "op_return"\|"burn"}` | data-carrying / burn output; bytes come from the output's own `data` field |
@@ -1023,7 +1408,11 @@ impl std::ops::Deref for OutputDestination {
 
 /// Destination `type` values the engine implements. Kept next to the parser so the schema,
 /// the parser and `validate` cannot drift apart.
-const DESTINATION_TYPES: [&str; 3] = ["op_return", "burn", "fee"];
+const DESTINATION_TYPES: [&str; 2] = ["op_return", "burn"];
+
+/// The destination key that declares the fee as the output it is on an Elements chain.
+/// From the `liquid` extension, so it is a prefixed key and not a `type` value.
+pub const FEE_DESTINATION_KEY: &str = "liquid.fee";
 
 impl<'de> Deserialize<'de> for OutputDestination {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1031,7 +1420,30 @@ impl<'de> Deserialize<'de> for OutputDestination {
         match &value {
             serde_json::Value::String(_) => Ok(Self(value)),
             serde_json::Value::Object(map) => {
+                if map.contains_key("compile_params") {
+                    return Err(serde::de::Error::custom(
+                        "a destination's \"compile_params\" is written \
+                         \"simplicityhl.compile_params\"",
+                    ));
+                }
+                if let Some(body) = map.get(FEE_DESTINATION_KEY) {
+                    // The engine reads the fee leg as `{"type": "fee"}`; the key form is
+                    // how a manifest writes it.
+                    let empty = body.as_object().is_some_and(|o| o.is_empty());
+                    if map.len() != 1 || !empty {
+                        return Err(serde::de::Error::custom(format!(
+                            "a fee destination is written {{\"{FEE_DESTINATION_KEY}\": {{}}}}, \
+                             alone and holding an empty object; got {value}"
+                        )));
+                    }
+                    return Ok(Self(serde_json::json!({ "type": "fee" })));
+                }
                 if let Some(ty) = map.get("type").and_then(|v| v.as_str()) {
+                    if ty == "fee" {
+                        return Err(serde::de::Error::custom(format!(
+                            "the fee destination is written {{\"{FEE_DESTINATION_KEY}\": {{}}}}"
+                        )));
+                    }
                     if !DESTINATION_TYPES.contains(&ty) {
                         return Err(serde::de::Error::custom(format!(
                             "unknown destination type '{ty}'; expected one of: {}",
@@ -1047,8 +1459,8 @@ impl<'de> Deserialize<'de> for OutputDestination {
                 } else {
                     Err(serde::de::Error::custom(format!(
                         "unrecognized destination object {value}; expected \
-                         {{\"utxo_type\": ...}}, {{\"script_hash\": ...}}, or \
-                         {{\"type\": \"op_return\"|\"burn\"|\"fee\"}}"
+                         {{\"utxo_type\": ...}}, {{\"script_hash\": ...}}, \
+                         {{\"type\": \"op_return\"|\"burn\"}}, or {{\"liquid.fee\": {{}}}}"
                     )))
                 }
             }
@@ -1069,16 +1481,16 @@ impl JsonSchema for OutputDestination {
             "description":
                 "Where this output's value goes. A string is `change` (wallet change, \
                  amount auto-computed), `wallet` (a fresh receive address), or an \
-                 address / `params.X` reference resolving to one.",
+                 address / expression in braces (`{params.X}`) that gives one.",
             // `anyOf`, not `oneOf`: the string forms overlap by construction, and the
             // schema must never reject what the parser accepts.
             "anyOf": [
                 {
                     "type": "string",
                     "description":
-                        "`change`, `wallet`, a literal address, or a `params.X` / \
-                         `instance.X` reference that resolves to one.",
-                    "examples": ["change", "wallet", "params.receive_address"]
+                        "`change`, `wallet`, a literal address, or an expression in \
+                         braces that gives one: `{params.X}`, `{instance.X}`.",
+                    "examples": ["change", "wallet", "{params.receive_address}"]
                 },
                 {
                     "type": "object",
@@ -1090,12 +1502,12 @@ impl JsonSchema for OutputDestination {
                             "type": "object",
                             "description":
                                 "Binds the utxo_type's declared `params` for this site. Values \
-                                 are expressions in the ACTION's scope (`params.X`, \
-                                 `instance.X`, a literal). Every param without a default has \
+                                 are read in the ACTION's scope (`{params.X}`, \
+                                 `{instance.X}`, or a literal). Every param without a default has \
                                  to be bound here.",
                             "additionalProperties": { "type": "string" }
                         },
-                        "compile_params": {
+                        "simplicityhl.compile_params": {
                             "type": "object",
                             "description":
                                 "Per-site compile-param overrides for this destination, \
@@ -1119,10 +1531,20 @@ impl JsonSchema for OutputDestination {
                     "type": "object",
                     "description":
                         "`op_return` / `burn` embed the output's own `data` field (bare \
-                         OP_RETURN when absent). `fee` declares the fee leg and produces \
-                         no PSET output of its own.",
+                         OP_RETURN when absent).",
                     "required": ["type"],
                     "properties": { "type": { "enum": DESTINATION_TYPES } }
+                },
+                {
+                    "type": "object",
+                    "description":
+                        "The fee, declared as the output it is on an Elements chain. It \
+                         produces no PSET output of its own.",
+                    "required": [FEE_DESTINATION_KEY],
+                    "additionalProperties": false,
+                    "properties": {
+                        FEE_DESTINATION_KEY: { "type": "object", "additionalProperties": false }
+                    }
                 },
                 {
                     "type": "object",
@@ -1186,7 +1608,7 @@ pub enum RangeproofEmbed {
 pub struct NostrEmbed {
     /// Event kind: 1 (a text note, the default) or 30023 (a long-form article).
     pub kind: Option<u16>,
-    /// Event content. `params.X` / `instance.X` references are resolved first.
+    /// Event content: text, or an expression in braces (`"{params.X}"`) that gives it.
     pub content: String,
     /// Event tags, each an array of strings whose first element is the tag name —
     /// `[["t", "liquid"], ["e", "<event id>"]]`. Every element is reference-resolved.
@@ -1243,9 +1665,9 @@ impl NostrEmbed {
     }
 }
 
-/// Object keys `rangeproof_embed` accepts. Kept next to the parser so the schema, the
+/// Object keys `embed.rangeproof` accepts. Kept next to the parser so the schema, the
 /// parser and `validate` cannot drift apart.
-const EMBED_FORMS: [&str; 3] = ["message", "data", "nostr"];
+const EMBED_FORMS: [&str; 3] = ["message", "data", "nostr.event"];
 
 impl<'de> Deserialize<'de> for RangeproofEmbed {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -1260,7 +1682,7 @@ impl<'de> Deserialize<'de> for RangeproofEmbed {
                     .collect();
                 match present.as_slice() {
                     [_] if map.len() > 1 => Err(serde::de::Error::custom(format!(
-                        "rangeproof_embed has unknown key(s) alongside '{}'; expected exactly \
+                        "embed.rangeproof has unknown key(s) alongside '{}'; expected exactly \
                          one of: {}",
                         present[0],
                         EMBED_FORMS.join(", ")
@@ -1268,21 +1690,19 @@ impl<'de> Deserialize<'de> for RangeproofEmbed {
                     ["message"] => match &map["message"] {
                         serde_json::Value::String(s) => Ok(Self::Message(s.clone())),
                         other => Err(serde::de::Error::custom(format!(
-                            "rangeproof_embed.message must be a string, got {other}"
+                            "embed.rangeproof.message must be a string, got {other}"
                         ))),
                     },
                     ["data"] => Ok(Self::Data(map["data"].clone())),
-                    ["nostr"] => serde_json::from_value(map["nostr"].clone())
+                    ["nostr.event"] => serde_json::from_value(map["nostr.event"].clone())
                         .map(Self::Nostr)
-                        .map_err(|e| {
-                            serde::de::Error::custom(format!("rangeproof_embed.nostr: {e}"))
-                        }),
+                        .map_err(|e| serde::de::Error::custom(format!("nostr.event: {e}"))),
                     [] => Err(serde::de::Error::custom(format!(
-                        "rangeproof_embed object must carry exactly one of: {}",
+                        "embed.rangeproof object must carry exactly one of: {}",
                         EMBED_FORMS.join(", ")
                     ))),
                     many => Err(serde::de::Error::custom(format!(
-                        "rangeproof_embed carries {} at once ({}); they are alternative \
+                        "embed.rangeproof carries {} at once ({}); they are alternative \
                          spellings of the same payload, so exactly one is expected",
                         many.len(),
                         many.join(" and ")
@@ -1290,7 +1710,7 @@ impl<'de> Deserialize<'de> for RangeproofEmbed {
                 }
             }
             other => Err(serde::de::Error::custom(format!(
-                "rangeproof_embed must be a string or an object, got {other}"
+                "embed.rangeproof must be a string or an object, got {other}"
             ))),
         }
     }
@@ -1309,7 +1729,7 @@ impl JsonSchema for RangeproofEmbed {
                  (about 3125 bytes, at no cost in transaction size or fee, readable only \
                  by the holder of the output's blinding key). A string is UTF-8 text with \
                  references resolved; an object carries exactly one of `message`, `data` \
-                 (OP_RETURN-style raw bytes) or `nostr` (event fields, signed at build \
+                 (OP_RETURN-style raw bytes) or `nostr.event` (event fields, signed at build \
                  time).",
             "oneOf": [
                 { "type": "string" },
@@ -1328,8 +1748,8 @@ impl JsonSchema for RangeproofEmbed {
                 {
                     "type": "object",
                     "additionalProperties": false,
-                    "properties": { "nostr": nostr },
-                    "required": ["nostr"]
+                    "properties": { "nostr.event": nostr },
+                    "required": ["nostr.event"]
                 }
             ]
         }))
@@ -1412,6 +1832,7 @@ fn json_value_display(v: &serde_json::Value) -> String {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContractTemplate {
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Field declarations — names and types only.  Values are set by constructors.
     #[serde(default)]
@@ -1430,6 +1851,7 @@ pub struct ContractTemplate {
 pub struct FieldDef {
     #[serde(rename = "type")]
     pub type_: String,
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     pub default: Option<String>,
 }
@@ -1469,8 +1891,8 @@ pub struct HookBlock {
 #[serde(deny_unknown_fields)]
 pub struct InstanceCreate {
     /// Maps field names to their initial values.
-    /// Each value is either a string expression (`"$params.FOO"`)
-    /// or a compute spec (`{ "compute": "tapleaf", ... }`).
+    /// Each value is a string, which is an expression when it is in braces
+    /// (`"{$params.FOO}"`), or a compute spec (`{ "script_hash": ... }`).
     pub fields: BTreeMap<String, ComputeSpec>,
 }
 
@@ -1484,10 +1906,11 @@ pub struct InstanceCreate {
 /// variant of untagged enum ComputeSpec`, which hides the one thing the author needs
 /// to know. Dispatching on the JSON shape lets [`ParamCompute`]'s error — naming the
 /// offending key or the unknown `type` — reach the surface.
-#[derive(Debug, JsonSchema)]
-#[serde(untagged)]
+#[derive(Debug)]
 pub enum ComputeSpec {
-    /// Simple expression: `"$params.COLLATERAL_ASSET_ID"`, `"instance.DEBT - 1"`.
+    /// A string, as written: an expression in braces (`"{$params.COLLATERAL_ASSET_ID}"`,
+    /// `"{instance.DEBT - 1}"`), or a value that is not computed (`"2"`). Read it through
+    /// [`ComputeSpec::as_expr`] and [`ComputeSpec::as_literal`].
     Expr(String),
     /// Structured compute — `tapleaf`, `simf_fn`, or an explicit `expr`.
     Compute(ParamCompute),
@@ -1506,10 +1929,78 @@ impl<'de> Deserialize<'de> for ComputeSpec {
             }
             other => Err(D::Error::custom(format!(
                 "a compute spec must be an expression string or an object like \
-                 {{\"type\": \"tapleaf\", ...}}, got {}",
+                 {{\"simplicityhl.tapleaf\": {{...}}}}, got {}",
                 json_type_name(&other)
             ))),
         }
+    }
+}
+
+impl JsonSchema for ComputeSpec {
+    fn schema_name() -> String {
+        "ComputeSpec".to_string()
+    }
+
+    /// Built from [`ParamCompute`]'s derived schema, so a field added to a variant shows
+    /// up here without a second place to write it. Each variant loses the `type` tag the
+    /// model keys it by and is wrapped in the key a manifest writes.
+    fn json_schema(gen: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+        let derived = serde_json::to_value(<ParamCompute as JsonSchema>::json_schema(gen))
+            .expect("a schema serializes");
+        let variants = derived
+            .get("oneOf")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let variant = |tag: &str| -> serde_json::Value {
+            let mut found = variants
+                .iter()
+                .find(|v| {
+                    v.pointer("/properties/type/enum/0")
+                        .and_then(|t| t.as_str())
+                        == Some(tag)
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("ParamCompute has no `{tag}` variant"));
+            if let Some(props) = found.get_mut("properties").and_then(|p| p.as_object_mut()) {
+                props.remove("type");
+            }
+            if let Some(req) = found.get_mut("required").and_then(|r| r.as_array_mut()) {
+                req.retain(|r| r.as_str() != Some("type"));
+            }
+            found
+        };
+        let mut alternatives = vec![serde_json::json!({
+            "type": "string",
+            "description": "An expression in braces: `{instance.DEBT - 1}`, `{params.amount_sat * 2}`. A string with no braces is the value itself."
+        })];
+        for (key, tag) in COMPUTE_FORMS {
+            let inner = variant(tag);
+            // The one-value forms carry their single field's schema directly.
+            let body = match tag {
+                "expr" => inner.pointer("/properties/expr").cloned(),
+                "wallet" => inner.pointer("/properties/wallet").cloned(),
+                "script_hash" => inner.pointer("/properties/address").cloned(),
+                _ => None,
+            }
+            .unwrap_or_else(|| inner.clone());
+            let mut alt = serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": [key],
+                "properties": { key: body }
+            });
+            if let Some(d) = inner.get("description") {
+                alt["description"] = d.clone();
+            }
+            alternatives.push(alt);
+        }
+        subschema(serde_json::json!({
+            "description":
+                "How a value is computed: an expression string, or an object holding \
+                 exactly one form.",
+            "anyOf": alternatives
+        }))
     }
 }
 
@@ -1521,6 +2012,7 @@ impl<'de> Deserialize<'de> for ComputeSpec {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramDef {
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Path to the `.simf` file, relative to the manifest.
     pub source: String,
@@ -1536,8 +2028,6 @@ pub struct ProgramDef {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UtxoScript {
-    #[serde(rename = "type")]
-    pub type_: String,
     /// Path to the `.simf` file, relative to the manifest. Give this or `program`.
     pub source: Option<String>,
     /// The content hash of `source`, as in [`ProgramDef::hash`].
@@ -1648,8 +2138,8 @@ impl JsonSchema for TaprootLeafPayloadItem {
                         "value": {
                             "type": "string",
                             "description":
-                                "`params.X`, `instance.X`, `<input_id>.<field>`, a bare param \
-                                 name, or a literal."
+                                "An expression in braces (`{params.X}`, `{instance.X}`, \
+                                 `{<input_id>.<field>}`, a param's name), or a literal."
                         },
                         "type": { "enum": crate::eval::LEAF_VALUE_TYPES },
                         "endian": {
@@ -1685,15 +2175,18 @@ impl JsonSchema for TaprootLeafPayloadItem {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UtxoType {
+    #[serde(rename = "$description", default)]
     pub description: String,
+    #[serde(rename = "simplicityhl.script")]
     pub script: Option<UtxoScript>,
+    #[serde(rename = "liquid.asset")]
     pub asset: Option<String>,
     pub state_vars: Option<serde_json::Value>,
     /// This type's parameter interface — everything the address derivation may read.
     ///
     /// Declaring it switches the type to a **closed scope**: `script.compile_params` and
     /// `extra_leaves` resolve `params.X` against *these* params and nothing else. A site
-    /// binds them with `args` (`{"utxo_type": "t", "args": {"STATE": "params.x"}}`), whose
+    /// binds them with `args` (`{"utxo_type": "t", "args": {"STATE": "{params.x}"}}`), whose
     /// values are expressions evaluated in the *action's* scope.
     ///
     /// Without it, the type keeps the legacy behaviour: leaves and compile params resolve
@@ -1712,10 +2205,11 @@ pub struct UtxoParamDef {
     /// `liquid.asset_id`, …) — the same vocabulary action params use.
     #[serde(rename = "type")]
     pub type_: String,
+    #[serde(rename = "$description")]
     pub description: Option<String>,
     /// Value to use when a site binds no `args` entry for this param.
     ///
-    /// Evaluated in **instance scope**: a literal, or `instance.X` naming a field fixed
+    /// Evaluated in **instance scope**: a literal, or `"{instance.X}"` naming a field fixed
     /// when the contract was instantiated. Action scope is deliberately unreachable —
     /// a value that varies per run is exactly what a site must bind explicitly.
     ///
@@ -1912,45 +2406,14 @@ impl Manifest {
         out
     }
 
-    /// The capabilities this manifest's *contents* actually demand, ignoring what
-    /// `requires` claims.
+    /// The extensions this manifest's *contents* use, ignoring what `requires` claims.
     ///
-    /// Only the residue that [`Manifest::chain`] does not settle, which today means: does
-    /// anything need a Simplicity compiler. That is any `utxo_type` with a `script`, and
-    /// any other program reference — a `tapleaf` or `simf_fn` compute, or a `programs`
-    /// entry — since computing a tapleaf hash compiles the program just as deriving a
-    /// covenant address does. A wallet without a compiler relies on this to refuse such a
-    /// manifest up front rather than fail partway through.
-    ///
-    /// The rest is what the wallet itself must do: any `rangeproof_embed` needs
-    /// `embed`, and its nostr form needs `nostr` as well. Namespaced
-    /// capabilities are never inferred — this crate does not know what they mean, so only the author can
-    /// say one is needed.
+    /// A manifest uses an extension if any key, or any param `type`, starts with the
+    /// extension's prefix. Nothing else counts, so this is read off the document's keys
+    /// when it is parsed and needs no knowledge of what any extension does. Fields of a
+    /// proprietary extension are counted the same way.
     pub fn inferred_capabilities(&self) -> Capabilities {
-        let mut caps = Capabilities::none();
-        let uses_covenants = self
-            .utxo_types
-            .iter()
-            .flatten()
-            .any(|(_, t)| t.script.is_some());
-        let (program_refs, _) = crate::programs::references(self);
-        if uses_covenants || !program_refs.is_empty() {
-            caps.insert(Capability::SIMPLICITY);
-        }
-        for (_, action) in self.all_actions() {
-            for embed in action
-                .outputs
-                .iter()
-                .flatten()
-                .filter_map(|o| o.rangeproof_embed.as_ref())
-            {
-                caps.insert(Capability::EMBED);
-                if matches!(embed, RangeproofEmbed::Nostr(_)) {
-                    caps.insert(Capability::NOSTR);
-                }
-            }
-        }
-        caps
+        self.uses.clone()
     }
 
     /// Places where this manifest uses something its declared [`Manifest::chain`] does not
@@ -1985,7 +2448,7 @@ impl Manifest {
                     .is_some_and(|a| !names_policy_asset_str(a))
                 {
                     flag(
-                        format!("utxo_types.{name}.asset"),
+                        format!("utxo_types.{name}.liquid.asset"),
                         "a non-policy asset",
                         "native assets",
                     );
@@ -2006,13 +2469,22 @@ impl Manifest {
                 if !family.has_native_assets()
                     && input.asset.as_ref().is_some_and(names_non_policy_asset)
                 {
-                    flag(at("asset"), "a non-policy asset", "native assets");
+                    flag(at("liquid.asset"), "a non-policy asset", "native assets");
                 }
                 if !family.has_asset_issuance() && input.issuance.is_some() {
-                    flag(at("issuance"), "an asset issuance", "asset issuance");
+                    let key = if input.issuance_new.is_some() {
+                        "issuance.new"
+                    } else {
+                        "issuance.reissue"
+                    };
+                    flag(at(key), "an asset issuance", "asset issuance");
                 }
                 if !family.has_confidential_amounts() && input.blinding.is_some() {
-                    flag(at("blinding"), "blinding factors", "confidential amounts");
+                    flag(
+                        at("liquid.blinding"),
+                        "blinding factors",
+                        "confidential amounts",
+                    );
                 }
             }
             for output in action.outputs.iter().flatten() {
@@ -2020,22 +2492,26 @@ impl Manifest {
                 if !family.has_native_assets()
                     && output.asset.as_ref().is_some_and(names_non_policy_asset)
                 {
-                    flag(at("asset"), "a non-policy asset", "native assets");
+                    flag(at("liquid.asset"), "a non-policy asset", "native assets");
                 }
                 if !family.has_confidential_amounts() {
                     if output.blinding.is_some() {
-                        flag(at("blinding"), "blinding factors", "confidential amounts");
+                        flag(
+                            at("liquid.blinding"),
+                            "blinding factors",
+                            "confidential amounts",
+                        );
                     }
                     if output.confidential == Some(true) {
                         flag(
-                            at("confidential"),
+                            at("liquid.confidential"),
                             "a blinded output",
                             "confidential amounts",
                         );
                     }
                     if output.rangeproof_embed.is_some() {
                         flag(
-                            at("rangeproof_embed"),
+                            at("embed.rangeproof"),
                             "a rangeproof message",
                             "confidential amounts",
                         );
@@ -2125,21 +2601,31 @@ mod tests {
         use crate::chain::{Capabilities, Capability, ChainFamily};
 
         let covenant = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "chain": "bitcoin",
-                 "requires": ["simplicity"],
-                 "utxo_types": { "v": { "description": "d",
-                   "script": { "type": "simplicity", "source": "./x.simf" } } },
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
+                 "requires": ["simplicityhl"],
+                 "utxo_types": { "v": { "$description": "d",
+                   "simplicityhl.script": { "source": "./x.simf" } } },
                  "actions": { "A": { "outputs": [ { "id": "o0", "amount_sat": "1",
                    "destination": { "utxo_type": "v" } } ] } } }"#,
         )
         .expect("manifest parses");
 
         let none = Capabilities::none();
-        let simplicity = Capabilities::from_iter([Capability::SIMPLICITY]);
+        // Both sides are read as written: the manifest lists `simplicityhl`, so that is
+        // what a wallet has to name. What `simplicityhl` is built on is not asked for.
+        let simplicity = Capabilities::from_iter([Capability::SIMPLICITYHL]);
 
         assert_eq!(
             covenant.supported_by(ChainFamily::Bitcoin, &none),
-            Support::Missing(vec![Capability::SIMPLICITY])
+            Support::Missing(vec![Capability::SIMPLICITYHL])
+        );
+        // Naming what it is built on does not name it.
+        assert_eq!(
+            covenant.supported_by(
+                ChainFamily::Bitcoin,
+                &Capabilities::from_iter([Capability::SIMPLICITY])
+            ),
+            Support::Missing(vec![Capability::SIMPLICITYHL])
         );
         assert!(covenant
             .supported_by(ChainFamily::Bitcoin, &simplicity)
@@ -2162,7 +2648,7 @@ mod tests {
     fn a_plain_manifest_is_supported_by_a_plain_wallet() {
         use crate::chain::{Capabilities, ChainFamily};
         let plain = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "chain": "bitcoin",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "chain": "bitcoin",
                  "requires": [],
                  "actions": { "Pay": { "outputs": [ { "id": "o0", "amount_sat": "1000",
                    "destination": "wallet" } ] } } }"#,
@@ -2180,18 +2666,16 @@ mod tests {
     /// minor is where a breaking change lands, so 0.1 and 0.2 are separate formats.
     #[test]
     fn format_version_gate_is_minor_exact_at_zero_x() {
-        assert!(check_format_version("0.3.1").is_ok());
-        // 0.3.1 only added fields, so a 0.3.0 manifest still reads.
-        assert!(check_format_version("0.3.0").is_ok());
-        assert!(check_format_version("0.3.7").is_ok(), "patch must not gate");
+        assert!(check_format_version("0.4.0").is_ok());
+        assert!(check_format_version("0.4.7").is_ok(), "patch must not gate");
         assert!(
-            check_format_version("0.3.0-rc1").is_ok(),
+            check_format_version("0.4.0-rc1").is_ok(),
             "pre-release must not gate"
         );
 
         // Both neighbours are refused, not just the older one: at 0.x the minor is where
         // breaking changes live, so a newer minor is as unreadable as an older one.
-        for rejected in ["0.1.0", "0.2.0", "0.4.0", "1.0.0", "1.3.0"] {
+        for rejected in ["0.1.0", "0.2.0", "0.3.1", "0.5.0", "1.0.0", "1.4.0"] {
             assert!(
                 check_format_version(rejected).is_err(),
                 "{rejected} is a different format from {FORMAT_VERSION} and must be refused"
@@ -2221,7 +2705,7 @@ mod tests {
             "the error should name the version that was refused, got: {err}"
         );
 
-        Manifest::from_json_str(r#"{ "manifest_version": "0.3.0", "protocol": "t" }"#)
+        Manifest::from_json_str(r#"{ "manifest_version": "0.4.0", "protocol": "t" }"#)
             .expect("the current format version must parse");
     }
 
@@ -2233,7 +2717,7 @@ mod tests {
     fn manifest_json(extra: &str) -> String {
         format!(
             r#"{{
-                "manifest_version": "0.3.0",
+                "manifest_version": "0.4.0",
                 "protocol": "test",
                 "actions": {{ "A": {{ "inputs": [
                     {{ "id": "in0", "utxo_source": "wallet"{extra} }}
@@ -2246,7 +2730,7 @@ mod tests {
     fn output_manifest(extra: &str) -> String {
         format!(
             r#"{{
-                "manifest_version": "0.3.1",
+                "manifest_version": "0.4.0",
                 "protocol": "test",
                 "actions": {{ "A": {{ "outputs": [
                     {{ "id": "out0", "destination": "wallet", "amount_sat": 1000{extra} }}
@@ -2257,7 +2741,7 @@ mod tests {
 
     fn parse_embed(json: &str) -> RangeproofEmbed {
         let m = Manifest::from_json_str(&output_manifest(&format!(
-            r#", "rangeproof_embed": {json}"#
+            r#", "embed.rangeproof": {json}"#
         )))
         .expect("manifest with a rangeproof_embed should parse");
         m.actions["A"].outputs.as_ref().unwrap()[0]
@@ -2280,7 +2764,7 @@ mod tests {
         ));
 
         let RangeproofEmbed::Nostr(n) = parse_embed(
-            r#"{"nostr": {"kind": 1, "content": "hi", "tags": [["t", "liquid"]], "sign_with": "wallet"}}"#,
+            r#"{"nostr.event": {"kind": 1, "content": "hi", "tags": [["t", "liquid"]], "sign_with": "wallet"}}"#,
         ) else {
             panic!("expected the nostr form");
         };
@@ -2295,7 +2779,8 @@ mod tests {
 
     #[test]
     fn rangeproof_embed_defaults_the_optional_nostr_fields() {
-        let RangeproofEmbed::Nostr(n) = parse_embed(r#"{"nostr": {"content": "minimal"}}"#) else {
+        let RangeproofEmbed::Nostr(n) = parse_embed(r#"{"nostr.event": {"content": "minimal"}}"#)
+        else {
             panic!("expected the nostr form");
         };
         assert_eq!(
@@ -2314,11 +2799,11 @@ mod tests {
             (r#"{"mesage": "typo"}"#, "exactly one"),
             (r#"{"message": 42}"#, "must be a string"),
             (r#"42"#, "must be a string or an object"),
-            (r#"{"nostr": {"content": "hi", "kynd": 1}}"#, "kynd"),
-            (r#"{"nostr": {"kind": 1}}"#, "content"),
+            (r#"{"nostr.event": {"content": "hi", "kynd": 1}}"#, "kynd"),
+            (r#"{"nostr.event": {"kind": 1}}"#, "content"),
         ] {
             let err = Manifest::from_json_str(&output_manifest(&format!(
-                r#", "rangeproof_embed": {json}"#
+                r#", "embed.rangeproof": {json}"#
             )))
             .expect_err(&format!("{json} must not parse"));
             assert!(
@@ -2352,46 +2837,46 @@ mod tests {
     fn removed_legacy_fields_are_rejected() {
         // `deploy` — superseded by `create_instance`.
         let deploy = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "deploy": true } }
         }"#;
         // Top-level `compile_params` — superseded by the flat `params` map.
         let compile_params = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "compile_params": { "user_provided": {}, "derived": {} }
         }"#;
         // `attestation_version` — never read by anything.
         let attestation = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "attestation_version": "1"
         }"#;
         // `confidential_outputs` — a file-level default no manifest ever set, so it
         // only ever passed through to the chain default. Set it per output instead.
         let confidential = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "confidential_outputs": true
         }"#;
 
         // `lifecycle` — a free-form state/transition block nothing enforced; removed
         // for now, so it must not silently reappear as an ignored key.
         let lifecycle = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "lifecycle": { "states": ["a"], "transitions": {} }
         }"#;
 
         // Both folded into the `simplicity_hl` object.
         let hl_version = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "simplicity_hl_version": "0.6.0"
         }"#;
         let debug_symbols = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "compile_debug_symbols": true
         }"#;
 
         // `errors` — a code→description lookup table nothing ever read.
         let errors = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "errors": { "1": "something went wrong" }
         }"#;
         // `validations` — deferred to a future addition. Of the 11 entries the
@@ -2408,7 +2893,7 @@ mod tests {
         // starting point for that work, and the thing to delete if the decision is
         // that covenant-level enforcement is sufficient.
         let validations = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "validations": [
                 { "id": "v", "rule": { "type": "arithmetic", "expr": "1 != 2" } }
             ] } }
@@ -2417,20 +2902,20 @@ mod tests {
         // Top-level `params` — no example ever used it; template `fields` is the live
         // path. Action-level `params` is a different field and still exists.
         let params = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "params": { "P": { "type": "u64" } }
         }"#;
         // Top-level `source` — never set by any manifest; the engine now always
         // falls back to "covenant.simf". Per-utxo_type `script.source` is unaffected.
         let _source = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "source": "./covenant.simf"
         }"#;
 
         // `classes` — renamed to `contract_templates` to match tx_manifest_spec
         // (2026-07-06). `create_instance.class` became `template` in the same pass.
         let classes = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "classes": { "C": { "fields": {}, "methods": {} } }
         }"#;
 
@@ -2439,7 +2924,7 @@ mod tests {
         // executed hooks in alphabetical rather than declaration order), and
         // `on_validate` was never executed at all.
         let hooks = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "hooks": { "on_validate": "assert!(true)" } } }
         }"#;
 
@@ -2450,14 +2935,14 @@ mod tests {
         // NOTE: this puts the repo *ahead* of tx_manifest_spec, whose Hooks extension
         // still lists `args.NAME` as an assignment target.
         let args = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "args": { "SIG": { "type": "bytes32" } } } }
         }"#;
 
         // Action-level `ui` — flattened to a bare `intent` string (the wrapper held
         // exactly one field). Per-leg `ui` is a different field and still exists.
         let action_ui = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "ui": { "action": "do the thing" } } }
         }"#;
 
@@ -2465,21 +2950,21 @@ mod tests {
         // the same type (`MethodDef` was a type alias for `Action`), and "methods" is
         // the OOP jargon `contract_templates` was chosen to avoid.
         let methods = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "contract_templates": { "T": { "fields": {}, "methods": {} } }
         }"#;
 
         // `is_constructor` — an action carrying `create_instance` *is* a constructor;
         // the flag was a second way of saying the same thing, and could disagree.
         let is_constructor = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "contract_templates": { "T": { "fields": {},
                 "actions": { "A": { "is_constructor": true } } } }
         }"#;
         // `create_instance.template` — the instance is always of the enclosing
         // template, so naming it invited creating an instance of a different one.
         let ci_template = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "contract_templates": { "T": { "fields": {},
                 "actions": { "A": { "create_instance": { "template": "T", "fields": {} } } } } }
         }"#;
@@ -2488,19 +2973,19 @@ mod tests {
         // they belong on the input. No manifest ever set the action-level map, and
         // Spec.md §8 places witnesses on an input descriptor only.
         let action_witnesses = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
-            "actions": { "A": { "witnesses": { "SIG": { "type": "Signature" } } } }
+            "manifest_version": "0.4.0", "protocol": "test",
+            "actions": { "A": { "simplicityhl.witnesses": { "SIG": { "type": "Signature" } } } }
         }"#;
 
         // `derived` — a boolean saying "this is computed", alongside `compute`, which
         // says the same thing and also says how. Only the second is load-bearing.
         let derived = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "params": { "P": { "type": "u64", "derived": true } } } }
         }"#;
         // `formula` — merged into `compute`, whose bare-string form it now is.
         let formula = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "params": { "P": { "type": "u64", "formula": "1 + 1" } } } }
         }"#;
 
@@ -2510,15 +2995,15 @@ mod tests {
         // tokens beside an explicit collateral UTXO. Every example set it `false`, and
         // the builder only ever consulted it to warn. `output.confidential` says it now.
         let utxo_type_confidential = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
-            "utxo_types": { "t": { "description": "d", "confidential": true } }
+            "manifest_version": "0.4.0", "protocol": "test",
+            "utxo_types": { "t": { "$description": "d", "liquid.confidential": true } }
         }"#;
 
         // `source` — folded into `compute` as its `wallet_*` variants. It answered the
         // same question ("where does this value come from, if not the user?") and its
         // name collided with `script.source`, which is a file path.
         let source = r#"{
-            "manifest_version": "0.3.0", "protocol": "test",
+            "manifest_version": "0.4.0", "protocol": "test",
             "actions": { "A": { "params": { "P": {
                 "type": "pubkey", "source": { "type": "wallet_key" } } } } }
         }"#;
@@ -2562,15 +3047,15 @@ mod tests {
         // `debug_symbols` changes every covenant address, so pin both the plumbing
         // and the default rather than trusting the field is wired up.
         let with_debug = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "debug_symbols": true } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "debug_symbols": true } }"#,
         )
         .expect("simplicity_hl should parse");
         assert!(with_debug.include_debug_symbols());
 
         // An empty block defaults to false...
         let empty = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "simplicity_hl": {} }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "simplicityhl.compiler": {} }"#,
         )
         .expect("empty simplicity_hl should parse");
         assert!(!empty.include_debug_symbols());
@@ -2578,8 +3063,8 @@ mod tests {
         // The compiler requirement is spelled `version`; near-misses are rejected rather
         // than silently ignored, since an ignored requirement pins nothing.
         let versioned = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "version": "0.7.1" } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "version": "0.7.1" } }"#,
         )
         .expect("simplicity_hl.version should parse");
         assert_eq!(
@@ -2588,8 +3073,8 @@ mod tests {
         );
         for key in ["min_version", "simc"] {
             let json = format!(
-                r#"{{ "manifest_version": "0.3.0", "protocol": "t",
-                      "simplicity_hl": {{ "{key}": "0.6.0" }} }}"#
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t",
+                      "simplicityhl.compiler": {{ "{key}": "0.6.0" }} }}"#
             );
             assert!(
                 Manifest::from_json_str(&json).is_err(),
@@ -2599,7 +3084,7 @@ mod tests {
 
         // ...as does an absent block entirely.
         let absent =
-            Manifest::from_json_str(r#"{ "manifest_version": "0.3.0", "protocol": "t" }"#).unwrap();
+            Manifest::from_json_str(r#"{ "manifest_version": "0.4.0", "protocol": "t" }"#).unwrap();
         assert!(!absent.include_debug_symbols());
     }
 
@@ -2611,7 +3096,7 @@ mod tests {
     fn destination_accepts_exactly_the_documented_forms() {
         let parse = |dest: &str| {
             Manifest::from_json_str(&format!(
-                r#"{{ "manifest_version": "0.3.0", "protocol": "t", "actions": {{ "A": {{ "outputs": [
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "actions": {{ "A": {{ "outputs": [
                      {{ "id": "o0", "amount_sat": "1", "destination": {dest} }} ] }} }} }}"#
             ))
         };
@@ -2619,15 +3104,15 @@ mod tests {
         for ok in [
             r#""change""#,
             r#""wallet""#,
-            r#""params.receive_address""#,
+            r#""{params.receive_address}""#,
             r#""tex1p0000""#,
             r#"{ "utxo_type": "vault" }"#,
-            r#"{ "utxo_type": "vault", "compile_params": { "X": "params.x" } }"#,
-            r#"{ "script_hash": "instance.COV_HASH" }"#,
+            r#"{ "utxo_type": "vault", "simplicityhl.compile_params": { "X": "{params.x}" } }"#,
+            r#"{ "script_hash": "{instance.COV_HASH}" }"#,
             r#"{ "type": "op_return" }"#,
             r#"{ "type": "burn" }"#,
-            r#"{ "type": "fee" }"#,
-            r#"{ "if": "params.flag" }"#,
+            r#"{ "liquid.fee": {} }"#,
+            r#"{ "if": "{params.flag}" }"#,
         ] {
             assert!(parse(ok).is_ok(), "should parse: {ok}");
         }
@@ -2639,6 +3124,19 @@ mod tests {
         // ...nor is a destination type the engine has no arm for.
         let err = parse(r#"{ "type": "p2pkh" }"#).expect_err("unknown type must not parse");
         assert!(err.to_string().contains("p2pkh"), "{err}");
+
+        // The fee is `liquid`'s, so it is a prefixed key and not a `type` value, and
+        // per-site compile params are `simplicityhl`'s. The old spellings name the new.
+        let err = parse(r#"{ "type": "fee" }"#).expect_err("fee is not a type");
+        assert!(err.to_string().contains("liquid.fee"), "{err}");
+        let err = parse(r#"{ "liquid.fee": { "x": 1 } }"#).expect_err("fee holds nothing");
+        assert!(err.to_string().contains("empty object"), "{err}");
+        let err = parse(r#"{ "utxo_type": "vault", "compile_params": {} }"#)
+            .expect_err("unprefixed compile_params");
+        assert!(
+            err.to_string().contains("simplicityhl.compile_params"),
+            "{err}"
+        );
 
         // Non-string, non-object destinations were never meaningful.
         assert!(parse("42").is_err());
@@ -2654,13 +3152,13 @@ mod tests {
     #[test]
     fn closed_utxo_type_binds_params_from_the_site_not_the_action() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "utxo_types": { "vault": {
-                 "description": "d",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "utxo_types": { "vault": {
+                 "$description": "d",
                  "params": {
                    "STATE": { "type": "bytes32", "default": "0xff" },
-                   "OWNER": { "type": "bytes32", "default": "instance.OWNER_KEY" }
+                   "OWNER": { "type": "bytes32", "default": "{instance.OWNER_KEY}" }
                  },
-                 "script": { "type": "simplicity", "source": "./x.simf" } } } }"#,
+                 "simplicityhl.script": { "source": "./x.simf" } } } }"#,
         )
         .expect("manifest should parse");
         let ut = manifest.utxo_type("vault").unwrap();
@@ -2672,14 +3170,15 @@ mod tests {
         // No site args: every param takes its default.
         let (values, hints) = ut.bind_site_params(None, &arg, &default).unwrap();
         assert_eq!(values["STATE"], "default:0xff");
-        assert_eq!(values["OWNER"], "default:instance.OWNER_KEY");
+        assert_eq!(values["OWNER"], "default:{instance.OWNER_KEY}");
         assert_eq!(hints["STATE"], "bytes32");
 
         // A site binds one and inherits the other.
-        let site = serde_json::json!({ "utxo_type": "vault", "args": { "STATE": "params.claim" } });
+        let site =
+            serde_json::json!({ "utxo_type": "vault", "args": { "STATE": "{params.claim}" } });
         let (values, _) = ut.bind_site_params(Some(&site), &arg, &default).unwrap();
-        assert_eq!(values["STATE"], "arg:params.claim");
-        assert_eq!(values["OWNER"], "default:instance.OWNER_KEY");
+        assert_eq!(values["STATE"], "arg:{params.claim}");
+        assert_eq!(values["OWNER"], "default:{instance.OWNER_KEY}");
 
         // Binding a name the type does not declare is a typo that would otherwise be a
         // no-op — the site would silently derive the default address.
@@ -2694,10 +3193,10 @@ mod tests {
     #[test]
     fn unbound_param_without_a_default_is_an_error_naming_it() {
         let manifest = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "utxo_types": { "vault": {
-                 "description": "d",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "utxo_types": { "vault": {
+                 "$description": "d",
                  "params": { "DEBT": { "type": "u64" } },
-                 "script": { "type": "simplicity", "source": "./x.simf" } } } }"#,
+                 "simplicityhl.script": { "source": "./x.simf" } } } }"#,
         )
         .unwrap();
         let ut = manifest.utxo_type("vault").unwrap();
@@ -2720,16 +3219,16 @@ mod tests {
     fn leaf_payload_items_accept_exactly_the_documented_forms() {
         let parse = |item: &str| {
             Manifest::from_json_str(&format!(
-                r#"{{ "manifest_version": "0.3.0", "protocol": "t", "utxo_types": {{ "u": {{
-                     "description": "d",
-                     "script": {{ "type": "simplicity", "source": "./x.simf",
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "utxo_types": {{ "u": {{
+                     "$description": "d",
+                     "simplicityhl.script": {{ "source": "./x.simf",
                                   "extra_leaves": [ {{ "type": "tapdata", "payload": [{item}] }} ] }} }} }} }}"#
             ))
         };
 
         for ok in [
             r#""0x01""#,
-            r#"{ "value": "instance.CURRENT_DEBT", "type": "u64", "endian": "be", "pad_to": 32 }"#,
+            r#"{ "value": "{instance.CURRENT_DEBT}", "type": "u64", "endian": "be", "pad_to": 32 }"#,
             r#"{ "state_var": "state" }"#,
         ] {
             assert!(parse(ok).is_ok(), "should parse: {ok}");
@@ -2742,9 +3241,9 @@ mod tests {
         // `tapdata` is the only hashing scheme implemented; anything else was silently
         // hashed as tapdata anyway.
         let err = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "utxo_types": { "u": {
-                 "description": "d",
-                 "script": { "type": "simplicity", "source": "./x.simf",
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "utxo_types": { "u": {
+                 "$description": "d",
+                 "simplicityhl.script": { "source": "./x.simf",
                              "extra_leaves": [ { "type": "tapscript", "payload": ["0x01"] } ] } } } }"#,
         )
         .expect_err("unknown leaf kind must not parse");
@@ -2757,8 +3256,8 @@ mod tests {
         // the manifest listed — an entry that silently doesn't arrive shows up much later
         // as an "unstable feature not enabled" compile error.
         let enabled = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "unstable_features": ["enums"] } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "unstable_features": ["enums"] } }"#,
         )
         .expect("unstable_features should parse");
         assert_eq!(
@@ -2770,10 +3269,10 @@ mod tests {
 
         // Absent block, empty block and empty list all mean "nothing unstable".
         for json in [
-            r#"{ "manifest_version": "0.3.0", "protocol": "t" }"#,
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "simplicity_hl": {} }"#,
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "unstable_features": [] } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t" }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "simplicityhl.compiler": {} }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "unstable_features": [] } }"#,
         ] {
             let m = Manifest::from_json_str(json).expect("should parse");
             assert_eq!(m.unstable_features(), UnstableFeatures::none(), "{json}");
@@ -2782,8 +3281,8 @@ mod tests {
         // A name the compiler doesn't know is a load-time error, not a mystery compile
         // failure later — and the message says which names exist.
         let err = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "unstable_features": ["enum"] } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "unstable_features": ["enum"] } }"#,
         )
         .expect_err("a misspelled feature must not parse");
         let msg = err.to_string();
@@ -2795,8 +3294,8 @@ mod tests {
 
         // Both settings travel together to the compile sites.
         let both = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t",
-                 "simplicity_hl": { "debug_symbols": true, "unstable_features": ["enums", "enums"] } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t",
+                 "simplicityhl.compiler": { "debug_symbols": true, "unstable_features": ["enums", "enums"] } }"#,
         )
         .expect("both settings should parse");
         let opts = both.compile_opts();
@@ -2811,11 +3310,11 @@ mod tests {
     #[test]
     fn wallet_computes_are_recognised_and_are_not_expressions() {
         let m = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": { "params": {
-                 "K": { "type": "pubkey",  "compute": { "type": "wallet", "wallet": "key" } },
-                 "H": { "type": "bytes32", "compute": { "type": "wallet", "wallet": "script_hash" } },
-                 "A": { "type": "string",  "compute": { "type": "wallet", "wallet": "address" } },
-                 "E": { "type": "u64",     "compute": "1 + 1" } } } } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": { "params": {
+                 "K": { "type": "pubkey",  "compute": { "wallet": "key" } },
+                 "H": { "type": "bytes32", "compute": { "wallet": "script_hash" } },
+                 "A": { "type": "string",  "compute": { "wallet": "address" } },
+                 "E": { "type": "u64",     "compute": "{1 + 1}" } } } } }"#,
         )
         .expect("wallet computes should parse");
         let params = m.actions["A"].params.as_ref().unwrap();
@@ -2838,19 +3337,90 @@ mod tests {
         assert_eq!(spec("E").as_expr(), Some("1 + 1"));
     }
 
+    /// Whether a string is an expression is settled by its braces, so a brace anywhere
+    /// but around a whole expression is refused when the manifest is read.
+    #[test]
+    fn a_misplaced_brace_is_refused_wherever_it_is() {
+        let with_output = |fields: &str| {
+            Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "actions": {{ "A": {{
+                     "params": {{ "dest": {{ "type": "string" }} }},
+                     "outputs": [ {{ "id": "o", "amount_sat": "1", {fields} }} ] }} }} }}"#
+            ))
+            .map_err(|e| e.to_string())
+        };
+        assert!(with_output(r#""destination": "{params.dest}""#).is_ok());
+        // No braces at all is text, whatever it looks like.
+        assert!(with_output(r#""destination": "params.dest""#).is_ok());
+        for (fields, why) in [
+            (r#""destination": "{params.dest""#, "ends with `}`"),
+            (
+                r#""destination": "params.dest}""#,
+                "only written around a whole expression",
+            ),
+            (
+                r#""destination": "to {params.dest}""#,
+                "only written around a whole expression",
+            ),
+            (r#""destination": "{params.dest}{params.dest}""#, "two ends"),
+            (r#""destination": "{}""#, "no expression in its braces"),
+            (
+                r#""destination": "{ params.dest }""#,
+                "no space next to its braces",
+            ),
+        ] {
+            let err = with_output(fields).expect_err(fields);
+            assert!(err.contains(why), "{fields}: {err}");
+            assert!(err.contains("actions.A.outputs.0.destination"), "{err}");
+        }
+
+        // A template sets expressions into text, so each pair of braces is checked.
+        let with_intent = |intent: &str| {
+            Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t",
+                     "actions": {{ "A": {{ "intent": "{intent}" }} }} }}"#
+            ))
+            .map_err(|e| e.to_string())
+        };
+        assert!(with_intent("send {params.amount} to {params.dest}").is_ok());
+        assert!(with_intent("send {params.amount")
+            .unwrap_err()
+            .contains("no partner"));
+        assert!(with_intent("send params.amount}")
+            .unwrap_err()
+            .contains("no partner"));
+        assert!(with_intent("send {} now")
+            .unwrap_err()
+            .contains("nothing in them"));
+
+        // `expr` says it is an expression with its key, and words for a person are free.
+        let with_param = |param: &str| {
+            Manifest::from_json_str(&format!(
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "actions": {{ "A": {{
+                     "params": {{ "P": {{ "type": "u64", {param} }} }} }} }} }}"#
+            ))
+            .map_err(|e| e.to_string())
+        };
+        assert!(with_param(r#""compute": { "expr": "1 + 1" }"#).is_ok());
+        assert!(with_param(r#""compute": { "expr": "{1 + 1}" }"#)
+            .unwrap_err()
+            .contains("takes no braces"));
+        assert!(with_param(r#""$description": "any {text} at all }""#).is_ok());
+    }
+
     #[test]
     fn compute_accepts_both_spellings_equivalently() {
-        // `"compute": "a + b"` is shorthand for `{"type":"expr","expr":"a + b"}`.
+        // `"compute": "{a + b}"` is shorthand for `{ "expr": "a + b" }`.
         // Callers read through `as_expr()`, so neither spelling is privileged.
         let bare = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": {
-                 "params": { "P": { "type": "u64", "compute": "1 + 1" } } } } }"#,
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": {
+                 "params": { "P": { "type": "u64", "compute": "{1 + 1}" } } } } }"#,
         )
-        .expect("bare expression should parse");
+        .expect("an expression in braces should parse");
         let spelled = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": {
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": {
                  "params": { "P": { "type": "u64",
-                   "compute": { "type": "expr", "expr": "1 + 1" } } } } } }"#,
+                   "compute": { "expr": "1 + 1" } } } } } }"#,
         )
         .expect("structured expr should parse");
 
@@ -2867,9 +3437,9 @@ mod tests {
 
         // A tapleaf spec is not an expression, and must not masquerade as one.
         let tapleaf = Manifest::from_json_str(
-            r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": {
+            r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": {
                  "params": { "P": { "type": "u64",
-                   "compute": { "type": "tapleaf", "simf": "./a.simf" } } } } } }"#,
+                   "compute": { "simplicityhl.tapleaf": { "simf": "./a.simf" } } } } } } }"#,
         )
         .expect("tapleaf spec should parse");
         assert_eq!(expr_of(&tapleaf), None);
@@ -2880,25 +3450,23 @@ mod tests {
         // Two *other* fields share the name and must be unaffected by the removal of
         // the top-level one: the per-utxo-type simf wiring, and the simf_fn list.
         let json = r#"{
-            "manifest_version": "0.3.0",
+            "manifest_version": "0.4.0",
             "protocol": "test",
             "actions": {
                 "A": {
                     "params": {
                         "P": {
                             "type": "u64",
-                            "compute": {
-                                "type": "simf_fn", "simf": "./a.simf", "compile_params": ["X"]
-                            }
+                            "compute": { "simplicityhl.simf_fn": { "simf": "./a.simf", "compile_params": ["X"] } }
                         }
                     }
                 }
             },
             "utxo_types": {
                 "t": {
-                    "description": "d",
-                    "script": {
-                        "type": "simplicity", "source": "./a.simf",
+                    "$description": "d",
+                    "simplicityhl.script": {
+                        "source": "./a.simf",
                         "compile_params": { "SCRIPT_HASH": "LENDING_COV_HASH" }
                     }
                 }
@@ -2925,7 +3493,7 @@ mod tests {
     fn comment_key_is_allowed_at_top_level() {
         let json = r#"{
             "$comment": "file-level note",
-            "manifest_version": "0.3.0",
+            "manifest_version": "0.4.0",
             "protocol": "test"
         }"#;
         Manifest::from_json_str(json).expect("top-level $comment should be stripped");
@@ -2940,7 +3508,7 @@ mod tests {
     fn a_bad_compute_spec_names_the_problem() {
         let manifest_with = |compute: &str| {
             format!(
-                r#"{{ "manifest_version": "0.3.0", "protocol": "t", "actions": {{ "A": {{
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "actions": {{ "A": {{
                      "params": {{ "P": {{ "type": "u64", "compute": {compute} }} }} }} }} }}"#
             )
         };
@@ -2948,13 +3516,17 @@ mod tests {
         for (compute, needle) in [
             // An unknown key inside an otherwise well-formed spec.
             (
-                r#"{ "type": "tapleaf", "simf": "./a.simf", "bogus": 1 }"#,
+                r#"{ "simplicityhl.tapleaf": { "simf": "./a.simf", "bogus": 1 } }"#,
                 "bogus",
             ),
-            // An unknown discriminator.
-            (r#"{ "type": "no_such_kind" }"#, "no_such_kind"),
+            // An unknown form.
+            (r#"{ "no_such_kind": {} }"#, "no_such_kind"),
+            // Two forms at once.
+            (r#"{ "expr": "1", "hook": {} }"#, "exactly one form"),
+            // The form is a key, not a `type` value; the old spelling says so.
+            (r#"{ "type": "expr", "expr": "1 + 1" }"#, "with a key"),
             // A required field missing from a known variant.
-            (r#"{ "type": "tapleaf" }"#, "simf"),
+            (r#"{ "simplicityhl.tapleaf": {} }"#, "simf"),
             // Not a string and not an object.
             ("42", "a number"),
         ] {
@@ -2976,7 +3548,7 @@ mod tests {
     fn a_bad_ui_spec_names_the_problem() {
         let manifest_with = |ui: &str| {
             format!(
-                r#"{{ "manifest_version": "0.3.0", "protocol": "t", "actions": {{ "A": {{
+                r#"{{ "manifest_version": "0.4.0", "protocol": "t", "actions": {{ "A": {{
                      "outputs": [ {{ "id": "o0", "destination": "change", "ui": {ui} }} ] }} }} }}"#
             )
         };
@@ -3000,7 +3572,7 @@ mod tests {
     #[test]
     fn both_ui_spellings_still_parse() {
         // The manual impl must not have narrowed what is accepted.
-        let json = r#"{ "manifest_version": "0.3.0", "protocol": "t", "actions": { "A": {
+        let json = r#"{ "manifest_version": "0.4.0", "protocol": "t", "actions": { "A": {
              "outputs": [
                { "id": "o0", "destination": "change", "ui": "bare label" },
                { "id": "o1", "destination": "change",
@@ -3016,7 +3588,7 @@ mod tests {
 
     #[test]
     fn type_key_dispatches_tapleaf() {
-        let fv = parse_field_value(r#"{ "type": "tapleaf", "simf": "./a.simf" }"#);
+        let fv = parse_field_value(r#"{ "simplicityhl.tapleaf": { "simf": "./a.simf" } }"#);
         assert!(matches!(
             fv,
             ComputeSpec::Compute(ParamCompute::Tapleaf { .. })
@@ -3024,21 +3596,18 @@ mod tests {
     }
 
     #[test]
-    fn legacy_lang_key_is_accepted_as_alias() {
-        let fv = parse_field_value(r#"{ "lang": "tapleaf", "simf": "./a.simf" }"#);
+    fn the_one_value_forms_carry_their_value_directly() {
         assert!(matches!(
-            fv,
-            ComputeSpec::Compute(ParamCompute::Tapleaf { .. })
-        ));
-    }
-
-    #[test]
-    fn type_wins_when_both_keys_present() {
-        // `type` is canonical; a stray `lang` must not override it.
-        let fv = parse_field_value(r#"{ "type": "expr", "lang": "tapleaf", "expr": "1 + 1" }"#);
-        assert!(matches!(
-            fv,
+            parse_field_value(r#"{ "expr": "1 + 1" }"#),
             ComputeSpec::Compute(ParamCompute::Expr { .. })
+        ));
+        assert!(matches!(
+            parse_field_value(r#"{ "script_hash": "{params.addr}" }"#),
+            ComputeSpec::Compute(ParamCompute::ScriptHash { .. })
+        ));
+        assert!(matches!(
+            parse_field_value(r#"{ "hook": {} }"#),
+            ComputeSpec::Compute(ParamCompute::Hook {})
         ));
     }
 }

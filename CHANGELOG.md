@@ -9,21 +9,28 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ### Breaking
 
+- Manifest format [`0.4.0`](docs/format-changelog.md). A `0.3` manifest is refused; run `tx-manifest-wallet migrate <manifest>` to rewrite it in place. The format is now a small core plus [extensions](extensions/README.md), and every field an extension adds carries its name as a prefix: `asset` is `liquid.asset`, `script` is `simplicityhl.script`, `description` is `$description`.
+- A value a manifest computes is written in braces: `"params.dest"` is now `"{params.dest}"`. A string with no braces is literal text, whatever it looks like, and a brace anywhere but around a whole expression is refused. `migrate` adds the braces.
+- Every manifest's id changes, because the rule for computing it did.
+- In `requires`, and in `capabilities --supports`, `simplicity` is now `simplicityhl`. A manifest that names an asset or blinds an output lists `liquid`. Each extension is listed by name in both places: listing `issuance` doesn't list `liquid`.
 - `run` refuses an *unpinned* manifest: one where a Simplicity program has no content hash, no compiler-version requirement, or doesn't match its hash. Add the hashes with `tx-manifest-wallet pin` and set a compiler version (see the [format changelog](docs/format-changelog.md)), or pass `--allow-unpinned` (or `--debug`) while developing, which turns each of these into a warning.
 
 ### Added
 
 - Release binaries for macOS (Apple Silicon).
-- Supports manifest format [`0.3.1`](docs/format-changelog.md), which adds program pinning and an action-level `lock_time`. `0.3.0` manifests still load.
+- `migrate` command: rewrites a format `0.3` manifest as `0.4.0` without reformatting it, renaming its fields and putting its expressions in braces. `migrate --check` prints what would change.
+- Program pinning and an action-level `lock_time`, both part of format `0.4.0`.
 - `pin` command: writes every program's current hash into a manifest without reformatting it; `pin --check` fails if any is missing or stale.
 - `validate --strict`: unpinned programs are errors rather than warnings.
 - `run --debug`: development mode. For now the same as `--allow-unpinned`; it may enable more development-only behaviour later.
-- `rangeproof_embed` on a confidential output (Liquid): carry a message inside the output's value rangeproof, as plain text, raw bytes, or a nostr event signed at build time by a wallet key (`"wallet"` or a NIP-06 path, `m/44h/1237h/<account>h/0/0`). About 3125 bytes fit, the transaction's size and fee don't change, and only the holder of the output's blinding key can read it. A manifest that uses it declares `"requires": ["embed"]`, plus `"nostr"` for an event. The preview shows the whole message before broadcast, and for an event its kind, tags and signing key. Only text notes (kind 1) and long-form articles (kind 30023) are signed.
+- `embed.rangeproof` on a confidential output (Liquid): carry a message inside the output's value rangeproof, as plain text, raw bytes, or a nostr event signed at build time by a wallet key (`"wallet"` or a NIP-06 path, `m/44h/1237h/<account>h/0/0`). About 3125 bytes fit, the transaction's size and fee don't change, and only the holder of the output's blinding key can read it. A manifest that uses it lists `"requires": ["embed"]`, or `["nostr"]` for an event. The preview shows the whole message before broadcast, and for an event its kind, tags and signing key. Only text notes (kind 1) and long-form articles (kind 30023) are signed.
 - `read-messages` command: reads embedded messages back out of the wallet's own confidential outputs, and renders one as a nostr event when it is one.
 
 ### Changed
 
-- `validate` errors when a manifest uses a Simplicity program in a `tapleaf` or `simf_fn` compute, or a `programs` entry, without declaring `"requires": ["simplicity"]`. Previously only covenant `utxo_types` triggered this. Add `"simplicity"` to `requires` if `validate` now reports it.
+- `validate` errors when a manifest uses an extension's fields without listing the extension in `requires`, and names the one to add. It no longer warns about an extension that is listed and unused.
+- `validate` warns about a name written without braces, such as `"params.dest"`, since it is now text and not the parameter. It errors where the field holds a number, and when an action's `intent` reads a param, field or input the action doesn't have.
+- `run` refuses a manifest that carries fields of a proprietary extension (`acme::memo.text`), since it would otherwise ignore them.
 - `validate` also checks each program file: that it exists, matches its hash, meets its compiler requirement, and declares the witnesses the manifest supplies.
 - On Liquid, `run` refuses to finalize a Simplicity input whose program may cost more than its witness's budget, and says how many bytes short it is. Previously the transaction was built (or exported with `--export-pset`) and the node rejected it with `Program's execution cost could exceed budget`.
 

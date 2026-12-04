@@ -8,16 +8,16 @@
 
 use std::path::{Path, PathBuf};
 
-use txmanifest_core::schema::{json_schema, json_schema_string, SCHEMA_ID, SCHEMA_PATH};
+use txmanifest_core::chain::Capability;
+use txmanifest_core::schema::{
+    all_schema_files, core_schema, extension_schema, full_schema as json_schema, FULL_SCHEMA_ID,
+    SCHEMA_ID,
+};
 use txmanifest_core::validate::MAX_UI_LABEL;
 
 /// Workspace root — one level up from this crate.
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
-}
-
-fn checked_in_schema_path() -> PathBuf {
-    workspace_root().join(SCHEMA_PATH)
 }
 
 /// Every `examples/*/txmanifest.json`, sorted for stable output.
@@ -33,35 +33,169 @@ fn example_manifests() -> Vec<PathBuf> {
     found
 }
 
+/// The core schema, the full one and every extension's, each against its checked-in file.
 #[test]
-fn checked_in_schema_matches_the_model() {
-    let path = checked_in_schema_path();
-    let on_disk = std::fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "{} is missing ({err}).\n\nRegenerate it:\n  cargo run -p txmanifest-core --example gen_schema",
-            path.display()
-        )
-    });
-    // A Windows checkout can rewrite the file to CRLF (see .gitattributes); the model
-    // always emits LF, so compare on normalized line endings rather than failing on
-    // the checkout config.
-    let on_disk = on_disk.replace("\r\n", "\n");
+fn checked_in_schemas_match_the_model() {
+    for (rel, rendered) in all_schema_files() {
+        let path = workspace_root().join(&rel);
+        let on_disk = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+            panic!(
+                "{} is missing ({err}).\n\nRegenerate it:\n  cargo run -p txmanifest-core --example gen_schema",
+                path.display()
+            )
+        });
+        // A Windows checkout can rewrite the file to CRLF (see .gitattributes); the model
+        // always emits LF, so compare on normalized line endings rather than failing on
+        // the checkout config.
+        let on_disk = on_disk.replace("\r\n", "\n");
 
-    assert_eq!(
-        on_disk,
-        json_schema_string(),
-        "\n{} is out of date with the Rust model in manifest.rs.\n\n\
-         Regenerate it:\n  cargo run -p txmanifest-core --example gen_schema\n",
-        path.display()
+        assert!(
+            on_disk == rendered,
+            "\n{rel} is out of date with the Rust model in manifest.rs.\n\n\
+             Regenerate it:\n  cargo run -p txmanifest-core --example gen_schema\n"
+        );
+    }
+}
+
+fn compile(schema: &serde_json::Value) -> jsonschema::JSONSchema {
+    jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft7)
+        .compile(schema)
+        .expect("the generated schema should itself be a valid draft-07 schema")
+}
+
+/// The core schema knows no extension's fields, and still accepts a manifest that uses
+/// them: it lets any key with a named extension's prefix through, whatever it holds.
+#[test]
+fn the_core_schema_holds_no_extension_and_admits_them_all() {
+    let core = core_schema();
+    let text = serde_json::to_string(&core["definitions"]).unwrap()
+        + &serde_json::to_string(&core["properties"]).unwrap();
+    for ext in Capability::CORE {
+        // The only mention is the pattern that admits prefixed keys.
+        let field = format!("\"{}.", ext.as_str());
+        assert!(
+            !text.contains(&field),
+            "the core schema defines a `{}.` field",
+            ext.as_str()
+        );
+    }
+    for gone in [
+        "UtxoScript",
+        "RangeproofEmbed",
+        "NostrEmbed",
+        "BlindingFactors",
+        "ProgramDef",
+    ] {
+        assert!(
+            core["definitions"].get(gone).is_none(),
+            "{gone} belongs to an extension and should not be in the core schema"
+        );
+    }
+
+    let compiled = compile(&core);
+    let uses_extensions = serde_json::json!({
+        "manifest_version": "0.4.0", "protocol": "t", "requires": ["liquid"],
+        "actions": { "A": { "outputs": [
+            { "id": "o", "destination": "wallet", "amount_sat": "1",
+              "liquid.asset": { "anything": ["at", "all"] }, "liquid.confidential": 7 }
+        ] } }
+    });
+    assert!(
+        compiled.is_valid(&uses_extensions),
+        "the core schema leaves an extension's fields to the extension's schema"
     );
+    // ...while a key that is nobody's is still a typo.
+    let typo = serde_json::json!({
+        "manifest_version": "0.4.0", "protocol": "t",
+        "actions": { "A": { "outputs": [
+            { "id": "o", "destination": "wallet", "asset": "lbtc" }
+        ] } }
+    });
+    assert!(
+        !compiled.is_valid(&typo),
+        "an unprefixed unknown key must be rejected"
+    );
+    // The same wrong value the core let through is caught by the full schema.
+    assert!(!compiled_schema().is_valid(&uses_extensions));
+}
+
+/// Every object key anywhere in `value`.
+fn keys_in(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, nested) in map {
+                out.push(key.clone());
+                keys_in(nested, out);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| keys_in(v, out)),
+        _ => {}
+    }
+}
+
+/// Each extension's schema holds its own fields and no other extension's.
+#[test]
+fn an_extension_schema_holds_only_that_extension() {
+    let expected: [(&str, &[&str]); 7] = [
+        (
+            "liquid",
+            &[
+                "liquid.asset",
+                "liquid.confidential",
+                "liquid.blinding",
+                "liquid.allow_change_assets",
+                "liquid.fee",
+            ],
+        ),
+        ("issuance", &["issuance.new", "issuance.reissue"]),
+        ("embed", &["embed.rangeproof"]),
+        ("nostr", &["nostr.event"]),
+        ("simplicity", &[]),
+        (
+            "simplicityhl",
+            &[
+                "simplicityhl.script",
+                "simplicityhl.witnesses",
+                "simplicityhl.programs",
+                "simplicityhl.compiler",
+                "simplicityhl.compile_params",
+                "simplicityhl.tapleaf",
+                "simplicityhl.simf_fn",
+            ],
+        ),
+        ("sof", &[]),
+    ];
+    for ext in Capability::CORE {
+        let schema = extension_schema(ext);
+        let mut keys = Vec::new();
+        keys_in(&schema["definitions"], &mut keys);
+        let (_, fields) = expected
+            .iter()
+            .find(|(n, _)| *n == ext.as_str())
+            .expect("listed");
+        for field in *fields {
+            assert!(
+                keys.iter().any(|k| k == field),
+                "{}: missing {field}",
+                ext.as_str()
+            );
+        }
+        for other in Capability::CORE.iter().filter(|o| **o != ext) {
+            let prefix = format!("{}.", other.as_str());
+            assert!(
+                !keys.iter().any(|k| k.starts_with(&prefix)),
+                "{}'s schema defines a `{prefix}` field",
+                ext.as_str()
+            );
+        }
+        compile(&schema);
+    }
 }
 
 /// Compile the generated schema for validation.
 fn compiled_schema() -> jsonschema::JSONSchema {
-    jsonschema::JSONSchema::options()
-        .with_draft(jsonschema::Draft::Draft7)
-        .compile(&json_schema())
-        .expect("the generated schema should itself be a valid draft-07 schema")
+    compile(&json_schema())
 }
 
 #[test]
@@ -70,7 +204,7 @@ fn schema_rejects_an_unknown_field() {
     // If this ever passes, the schema has stopped catching typos in downstream repos
     // and is worse than useless — it would be actively reassuring about broken files.
     let bad = serde_json::json!({
-        "manifest_version": "0.3.0",
+        "manifest_version": "0.4.0",
         "protocol": "test",
         "actions": { "A": { "inputs": [
             { "id": "in0", "utxo_source": "wallet", "from_addres": "typo" }
@@ -89,7 +223,7 @@ fn schema_accepts_the_authoring_keys() {
     let ok = serde_json::json!({
         "$schema": txmanifest_core::schema::SCHEMA_ID,
         "$comment": "file-level note",
-        "manifest_version": "0.3.0",
+        "manifest_version": "0.4.0",
         "protocol": "test",
         "actions": { "A": { "inputs": [
             { "id": "in0", "utxo_source": "wallet", "$comment": "why this input exists" }
@@ -134,9 +268,18 @@ fn schema_id_points_at_this_repository() {
         "SCHEMA_ID ({SCHEMA_ID}) and Cargo.toml repository ({declared}) name different repos"
     );
     assert_eq!(
-        json_schema().get("$id").and_then(serde_json::Value::as_str),
+        github_owner_repo(FULL_SCHEMA_ID),
+        github_owner_repo(declared)
+    );
+    assert_eq!(
+        core_schema().get("$id").and_then(serde_json::Value::as_str),
         Some(SCHEMA_ID),
-        "the generated $id should be SCHEMA_ID"
+        "the core schema's $id should be SCHEMA_ID"
+    );
+    assert_eq!(
+        json_schema().get("$id").and_then(serde_json::Value::as_str),
+        Some(FULL_SCHEMA_ID),
+        "the full schema's $id should be FULL_SCHEMA_ID"
     );
 }
 
@@ -172,7 +315,7 @@ fn both_spellings_of_ui_carry_the_label_cap() {
         serde_json::json!({ "label": long }),
     ] {
         let bad = serde_json::json!({
-            "manifest_version": "0.3.0",
+            "manifest_version": "0.4.0",
             "protocol": "test",
             "actions": { "A": { "outputs": [
                 { "id": "o0", "destination": "change", "ui": ui }
