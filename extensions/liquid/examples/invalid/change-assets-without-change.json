@@ -1,0 +1,15 @@
+{
+  "$comment": "`liquid.allow_change_assets` widens which assets may come back as change. It does not turn change on, so it needs the core `allow_change` to be true.",
+  "$txm::expect": "needs \"allow_change\": true",
+  "manifest_version": "0.4.0",
+  "protocol": "change-assets-without-change",
+  "requires": ["liquid"],
+  "actions": {
+    "Send": {
+      "liquid.allow_change_assets": "any",
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000" }
+      ]
+    }
+  }
+}

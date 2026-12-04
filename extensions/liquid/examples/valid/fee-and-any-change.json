@@ -1,0 +1,22 @@
+{
+  "$comment": "The fee declared as the output it is on an Elements chain, an explicit (unblinded) payment, and change allowed in any asset.",
+  "manifest_version": "0.4.0",
+  "protocol": "fee-and-any-change",
+  "requires": ["liquid"],
+  "actions": {
+    "Send": {
+      "allow_change": true,
+      "liquid.allow_change_assets": "any",
+      "params": { "dest": { "type": "string" } },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "liquid.asset": "lbtc",
+          "amount_sat": { "min_amount": "2000" } }
+      ],
+      "outputs": [
+        { "id": "payment", "destination": "{params.dest}", "amount_sat": "1000",
+          "liquid.asset": "lbtc", "liquid.confidential": false },
+        { "id": "fee", "destination": { "liquid.fee": {} }, "liquid.asset": "lbtc" }
+      ]
+    }
+  }
+}
