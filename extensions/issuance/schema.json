@@ -1,0 +1,65 @@
+{
+  "$id": "https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/extensions/issuance/schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Input": {
+      "description": "What `issuance` adds to `Input`.",
+      "properties": {
+        "issuance.new": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IssuanceNewBody"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A new asset issuance: `{ asset_amount_sat, inflation_amount_sat }`. From the `issuance` extension."
+        },
+        "issuance.reissue": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/IssuanceReissueBody"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A reissuance: `{ asset_amount_sat, entropy, issued_asset }`. From the `issuance` extension."
+        }
+      }
+    },
+    "IssuanceNewBody": {
+      "description": "What an `issuance.new` holds. The engine reads the body as JSON; this type exists so that the schema names its fields.",
+      "properties": {
+        "asset_amount_sat": {
+          "description": "How much of the new asset to create. An expression; may be `0`."
+        },
+        "inflation_amount_sat": {
+          "description": "How many reissuance tokens to create. An expression; `0` fixes the supply."
+        }
+      },
+      "type": "object"
+    },
+    "IssuanceReissueBody": {
+      "description": "What an `issuance.reissue` holds. As [`IssuanceNewBody`], for the schema.",
+      "properties": {
+        "asset_amount_sat": {
+          "description": "How much more of the asset to create. An expression."
+        },
+        "entropy": {
+          "description": "The entropy of the original issuance, or a reference resolving to it."
+        },
+        "issued_asset": {
+          "description": "The asset this reissues, as a check: the build is refused if the entropy does not derive it."
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "The fields the `issuance` extension adds to a manifest. Each entry of `definitions` is either what the extension adds to the definition of that name, or a type those additions use. To validate a whole manifest, use https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/schema/txmanifest.full.schema.json.",
+  "title": "txmanifest extension: issuance",
+  "x-depends-on": [
+    "liquid"
+  ]
+}

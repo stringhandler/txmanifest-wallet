@@ -1,0 +1,34 @@
+{
+  "$comment": "More of an existing asset, by spending its reissuance token. `issued_asset` is the check that the entropy derives the asset intended.",
+  "manifest_version": "0.4.0",
+  "protocol": "reissue",
+  "requires": ["issuance", "liquid"],
+  "contract_templates": {
+    "Token": {
+      "fields": {
+        "ISSUANCE_ENTROPY": { "type": "bytes32" },
+        "TOKEN_ASSET": { "type": "liquid.asset_id" },
+        "REISSUANCE_TOKEN": { "type": "liquid.asset_id" }
+      },
+      "actions": {
+        "MintMore": {
+          "allow_change": true,
+          "params": { "amount": { "type": "u64" } },
+          "inputs": [
+            { "id": "token_in", "utxo_source": "wallet",
+              "liquid.asset": "{instance.REISSUANCE_TOKEN}", "amount_sat": "1",
+              "issuance.reissue": { "asset_amount_sat": "{params.amount}",
+                                    "entropy": "{instance.ISSUANCE_ENTROPY}",
+                                    "issued_asset": "{instance.TOKEN_ASSET}" } }
+          ],
+          "outputs": [
+            { "id": "minted", "destination": "wallet", "amount_sat": "{params.amount}",
+              "liquid.asset": "{instance.TOKEN_ASSET}" },
+            { "id": "token_back", "destination": "wallet", "amount_sat": "1",
+              "liquid.asset": "{instance.REISSUANCE_TOKEN}" }
+          ]
+        }
+      }
+    }
+  }
+}

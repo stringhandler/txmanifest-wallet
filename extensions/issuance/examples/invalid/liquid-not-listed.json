@@ -1,0 +1,20 @@
+{
+  "$comment": "`issuance` is built on `liquid` but does not list it. This manifest names an asset, so it lists `liquid` by name.",
+  "$txm::expect": "uses the 'liquid' extension but does not list it",
+  "manifest_version": "0.4.0",
+  "protocol": "liquid-not-listed",
+  "requires": ["issuance"],
+  "actions": {
+    "Mint": {
+      "allow_change": true,
+      "inputs": [
+        { "id": "in", "utxo_source": "wallet",
+          "issuance.new": { "asset_amount_sat": "1", "inflation_amount_sat": "0" } }
+      ],
+      "outputs": [
+        { "id": "minted", "destination": "wallet", "amount_sat": "1",
+          "liquid.asset": "{inputs.in.issued_asset}" }
+      ]
+    }
+  }
+}

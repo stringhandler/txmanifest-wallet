@@ -1,0 +1,15 @@
+{
+  "$comment": "The key says which kind of issuance it is. The `kind` that format 0.3 carried is gone.",
+  "$txm::expect": "already says",
+  "manifest_version": "0.4.0",
+  "protocol": "kind-beside-the-key",
+  "requires": ["issuance"],
+  "actions": {
+    "Mint": {
+      "inputs": [
+        { "id": "in", "utxo_source": "wallet",
+          "issuance.new": { "kind": "new", "asset_amount_sat": "1", "inflation_amount_sat": "0" } }
+      ]
+    }
+  }
+}

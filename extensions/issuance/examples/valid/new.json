@@ -1,0 +1,22 @@
+{
+  "$comment": "A new asset with one reissuance token. It has `issuance.` and `liquid.` fields, so it lists both: listing one does not list the other.",
+  "manifest_version": "0.4.0",
+  "protocol": "new",
+  "requires": ["issuance", "liquid"],
+  "actions": {
+    "Mint": {
+      "allow_change": true,
+      "inputs": [
+        { "id": "defining_in", "utxo_source": "wallet",
+          "amount_sat": { "min_amount": "1000" },
+          "issuance.new": { "asset_amount_sat": "1000000", "inflation_amount_sat": "1" } }
+      ],
+      "outputs": [
+        { "id": "minted", "destination": "wallet", "amount_sat": "1000000",
+          "liquid.asset": "{inputs.defining_in.issued_asset}" },
+        { "id": "token", "destination": "wallet", "amount_sat": "1",
+          "liquid.asset": "{inputs.defining_in.reissuance_token}" }
+      ]
+    }
+  }
+}
