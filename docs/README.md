@@ -6,6 +6,8 @@ format's terms and design decisions are recorded here.
 - [`glossary.md`](glossary.md): the terms this repo uses, one entry each.
 - [`format-changelog.md`](format-changelog.md): changes to the manifest format, by
   `manifest_version`.
+- [`expressions.md`](expressions.md): the language a manifest's computed values are
+  written in. Part of the core, so every wallet implements it.
 - [`decisions/`](decisions): one record per settled design decision, numbered in order.
 - [`../extensions/`](../extensions): one folder per optional part of the format, each
   with its specification, its JSON Schema and its example manifests.

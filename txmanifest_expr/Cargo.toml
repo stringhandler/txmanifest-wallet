@@ -1,0 +1,13 @@
+[package]
+name = "txmanifest-expr"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Expressions in transaction manifests: a small profile of CEL over unsigned 64-bit integers. No dependencies."
+repository = "https://github.com/stringhandler/txmanifest-wallet"
+keywords = ["cel", "expression", "manifest", "bitcoin", "liquid"]
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"
