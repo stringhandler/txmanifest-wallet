@@ -1,0 +1,10 @@
+{
+  "$id": "https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/extensions/sof/schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {},
+  "description": "The fields the `sof` extension adds to a manifest. Each entry of `definitions` is either what the extension adds to the definition of that name, or a type those additions use. To validate a whole manifest, use https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/schema/txmanifest.full.schema.json.",
+  "title": "txmanifest extension: sof",
+  "x-depends-on": [
+    "simplicity"
+  ]
+}
