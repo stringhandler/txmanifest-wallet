@@ -1,0 +1,73 @@
+{
+  "$id": "https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/extensions/embed/schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "Output": {
+      "description": "What `embed` adds to `Output`.",
+      "properties": {
+        "embed.rangeproof": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RangeproofEmbed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A message to carry inside this output's value rangeproof, readable only by the holder of the output's blinding key. See [`RangeproofEmbed`]."
+        }
+      }
+    },
+    "RangeproofEmbed": {
+      "description": "A message to carry inside this confidential output's value rangeproof (about 3125 bytes, at no cost in transaction size or fee, readable only by the holder of the output's blinding key). A string is UTF-8 text with references resolved; an object carries exactly one of `message`, `data` (OP_RETURN-style raw bytes) or `nostr.event` (event fields, signed at build time).",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "data": {}
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "description": "The fields the `embed` extension adds to a manifest. Each entry of `definitions` is either what the extension adds to the definition of that name, or a type those additions use. To validate a whole manifest, use https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/schema/txmanifest.full.schema.json.",
+  "title": "txmanifest extension: embed",
+  "x-depends-on": [
+    "liquid"
+  ]
+}

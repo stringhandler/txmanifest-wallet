@@ -1,0 +1,15 @@
+{
+  "$comment": "The object form carries exactly one key.",
+  "$txm::expect": "exactly one",
+  "manifest_version": "0.4.0",
+  "protocol": "two-forms",
+  "requires": ["embed"],
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "message": "a", "data": "{concat(params.x)}" } }
+      ]
+    }
+  }
+}

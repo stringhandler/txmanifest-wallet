@@ -1,0 +1,14 @@
+{
+  "$comment": "A change output is never blinded by this format, so it cannot carry a message.",
+  "$txm::expect": "no rangeproof to carry a message",
+  "manifest_version": "0.4.0",
+  "protocol": "on-change",
+  "requires": ["embed"],
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "rest", "destination": "change", "embed.rangeproof": "lost" }
+      ]
+    }
+  }
+}

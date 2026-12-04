@@ -1,0 +1,19 @@
+{
+  "$comment": "Text chosen by a param. It has no `liquid.` field, so `liquid` is not listed.",
+  "manifest_version": "0.4.0",
+  "protocol": "text",
+  "requires": ["embed"],
+  "actions": {
+    "Send": {
+      "allow_change": true,
+      "params": { "dest": { "type": "string" }, "note": { "type": "string" } },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "amount_sat": { "min_amount": "1000" } }
+      ],
+      "outputs": [
+        { "id": "payment", "destination": "{params.dest}", "amount_sat": "1000",
+          "embed.rangeproof": { "message": "{params.note}" } }
+      ]
+    }
+  }
+}

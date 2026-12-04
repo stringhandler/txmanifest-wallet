@@ -1,0 +1,16 @@
+{
+  "$comment": "An explicit output has no rangeproof, so there is nowhere for the message to go.",
+  "$txm::expect": "no rangeproof to carry a message",
+  "manifest_version": "0.4.0",
+  "protocol": "explicit-output",
+  "requires": ["embed", "liquid"],
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000",
+          "liquid.confidential": false, "embed.rangeproof": "lost" },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

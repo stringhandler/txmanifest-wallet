@@ -1,0 +1,21 @@
+{
+  "$comment": "The two other forms: a bare string, and raw bytes laid out as an OP_RETURN `data` field is.",
+  "manifest_version": "0.4.0",
+  "protocol": "bare-string-and-bytes",
+  "requires": ["embed"],
+  "actions": {
+    "Send": {
+      "allow_change": true,
+      "params": { "seq": { "type": "u64" } },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet", "amount_sat": { "min_amount": "2000" } }
+      ],
+      "outputs": [
+        { "id": "greeting", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": "hello from inside a rangeproof" },
+        { "id": "record", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": { "data": { "parts": [ { "type": "u64", "value": "{params.seq}" } ] } } }
+      ]
+    }
+  }
+}
