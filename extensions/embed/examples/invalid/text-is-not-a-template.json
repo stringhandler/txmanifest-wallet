@@ -1,0 +1,17 @@
+{
+  "$comment": "A message is a value, so its braces go around the whole string. Text with an expression set into it is not one.",
+  "$txm::expect": "a brace is only written around a whole expression",
+  "manifest_version": "0.4.0",
+  "protocol": "text-is-not-a-template",
+  "requires": ["embed"],
+  "actions": {
+    "Send": {
+      "params": { "amount": { "type": "u64" } },
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "{params.amount}",
+          "embed.rangeproof": { "message": "paid {params.amount} sat" } },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}

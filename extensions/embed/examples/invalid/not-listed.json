@@ -1,0 +1,16 @@
+{
+  "$comment": "`liquid` gives an output a rangeproof. It does not say the wallet can write a message into it.",
+  "$txm::expect": "uses the 'embed' extension but does not list it",
+  "manifest_version": "0.4.0",
+  "protocol": "not-listed",
+  "requires": ["liquid"],
+  "actions": {
+    "Send": {
+      "outputs": [
+        { "id": "payment", "destination": "wallet", "amount_sat": "1000",
+          "embed.rangeproof": "hello" },
+        { "id": "rest", "destination": "change" }
+      ]
+    }
+  }
+}
