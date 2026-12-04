@@ -1,0 +1,14 @@
+{
+  "$comment": "A compute names its form with a key. `tapleaf` is this extension's, so it is `simplicityhl.tapleaf`.",
+  "$txm::expect": "names its form with a key",
+  "manifest_version": "0.4.0",
+  "protocol": "compute-form-as-type",
+  "requires": ["simplicityhl"],
+  "actions": {
+    "A": {
+      "params": {
+        "H": { "type": "bytes32", "compute": { "type": "tapleaf", "simf": "./a.simf" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "$comment": "A covenant on Bitcoin: no `liquid` anywhere. The program is pinned by hash and by compiler version. `simplicity` adds no fields, so it is not listed.",
+  "manifest_version": "0.4.0",
+  "protocol": "covenant",
+  "requires": ["simplicityhl"],
+  "chain": "bitcoin",
+  "simplicityhl.compiler": { "version": "0.7.1" },
+  "utxo_types": {
+    "vault": {
+      "$description": "Coins locked to one key.",
+      "simplicityhl.script": {
+        "source": "./p2pk.simf",
+        "source_hash": "sha256:658bf994eac2f8dcbf5486787910513a1e4a79bd56f6e3c6c2a74dac25c0e2bf",
+        "compile_params": { "PUB_KEY": "{PUB_KEY}" }
+      }
+    }
+  },
+  "actions": {
+    "Lock": {
+      "allow_change": true,
+      "params": {
+        "PUB_KEY": { "type": "pubkey", "compute": { "wallet": "key" } },
+        "amount_sat": { "type": "u64" }
+      },
+      "inputs": [
+        { "id": "funding", "utxo_source": "wallet",
+          "amount_sat": { "min_amount": "{params.amount_sat}" } }
+      ],
+      "outputs": [
+        { "id": "locked", "destination": { "utxo_type": "vault" },
+          "amount_sat": "{params.amount_sat}" }
+      ]
+    },
+    "Unlock": {
+      "params": {
+        "PUB_KEY": { "type": "pubkey", "compute": { "wallet": "key" } },
+        "dest": { "type": "string" }
+      },
+      "inputs": [
+        { "id": "vault_in", "utxo_source": { "utxo_type": "vault" },
+          "simplicityhl.witnesses": {
+            "SIGNATURE": { "type": "Signature", "sig_type": "sig_hash_all",
+                           "source": { "key": "{params.PUB_KEY}" } }
+          } }
+      ],
+      "outputs": [
+        { "id": "out", "destination": "{params.dest}", "amount_sat": "{vault_in.amount_sat - fee}" }
+      ]
+    }
+  }
+}

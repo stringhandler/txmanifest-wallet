@@ -1,0 +1,10 @@
+{
+  "$comment": "The key already says the script is SimplicityHL. The `type` that format 0.3 carried is gone.",
+  "$txm::expect": "unknown field `type`",
+  "manifest_version": "0.4.0",
+  "protocol": "script-with-a-type",
+  "requires": ["simplicityhl"],
+  "utxo_types": {
+    "vault": { "simplicityhl.script": { "type": "simplicity", "source": "./p2pk.simf" } }
+  }
+}

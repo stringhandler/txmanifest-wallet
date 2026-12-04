@@ -1,0 +1,18 @@
+{
+  "$comment": "Compile params given where a type is named are this extension's field inside a core object, so they carry its prefix.",
+  "$txm::expect": "simplicityhl.compile_params",
+  "manifest_version": "0.4.0",
+  "protocol": "unprefixed-site-params",
+  "requires": ["simplicityhl"],
+  "utxo_types": {
+    "vault": { "simplicityhl.script": { "source": "./p2pk.simf" } }
+  },
+  "actions": {
+    "Lock": {
+      "outputs": [
+        { "id": "locked", "amount_sat": "1000",
+          "destination": { "utxo_type": "vault", "compile_params": { "X": "params.x" } } }
+      ]
+    }
+  }
+}

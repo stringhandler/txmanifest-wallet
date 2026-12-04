@@ -1,0 +1,16 @@
+{
+  "$comment": "A program is named one way: by its path, or by its entry in the programs table.",
+  "$txm::expect": "gives both",
+  "manifest_version": "0.4.0",
+  "protocol": "source-and-program",
+  "requires": ["simplicityhl"],
+  "simplicityhl.programs": { "leaf": { "source": "./leaf.simf" } },
+  "actions": {
+    "A": {
+      "params": {
+        "H": { "type": "bytes32",
+               "compute": { "simplicityhl.tapleaf": { "simf": "./leaf.simf", "program": "leaf" } } }
+      }
+    }
+  }
+}

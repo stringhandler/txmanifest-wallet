@@ -1,0 +1,537 @@
+{
+  "$id": "https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/extensions/simplicityhl/schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ComputeSpec": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "simplicityhl.tapleaf": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+                "^\\$": {}
+              },
+              "properties": {
+                "$comment": {
+                  "description": "Documentation only; ignored by the engine.",
+                  "type": "string"
+                },
+                "depends_on": {
+                  "default": null,
+                  "description": "Subset of compile-param names this simf actually consumes (auto-populate only). When set, the tapleaf is computed as soon as exactly these params are resolved, instead of waiting for ALL compile params. Use this to break apparent circular dependencies when the simf does not use every manifest-level compile param.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "extra_leaves": {
+                  "description": "Optional taproot storage leaves to fold into the tap tree BEFORE hashing the scriptPubKey. When present, the computed value is `sha256(spk WITH these leaves)` instead of the storage-less script hash — used to key a `script_auth` covenant to a covenant-with-storage (e.g. the pending lending offer's own script hash, offer out[3]). Leaf payload item value-refs resolve against the in-progress create_instance fields (then ctx), so they may reference sibling computed fields such as `CURRENT_DEBT`.",
+                  "items": {
+                    "$ref": "#/definitions/TaprootLeafSpec"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "params": {
+                  "additionalProperties": {
+                    "$ref": "#/definitions/TapleafParam"
+                  },
+                  "description": "Explicit param map for the simf. Each entry combines the value (a compile-param reference or string literal) with an optional manifest type hint. Omit entirely to pass ALL current compile params (auto-populate mode).",
+                  "type": "object"
+                },
+                "program": {
+                  "description": "The name of an entry in [`Manifest::programs`]. Give this or `simf`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "simf": {
+                  "description": "Path to the `.simf` file, relative to the manifest. Give this or `program`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "simf_hash": {
+                  "description": "The content hash of `simf`, as in [`ProgramDef::hash`].",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "simplicity_hl_version": {
+                  "description": "The SimplicityHL versions `simf` is written for.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "simplicityhl.tapleaf"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Call a named function in a `.simf` file after inputs are resolved. The function is compiled with `compile_params` as param:: constants. Its runtime input is read from `input` (an expression, e.g. `\"{params.STATE_BYTES}\"`). The return value is stored as the param value.",
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+            "^\\$": {}
+          },
+          "properties": {
+            "$comment": {
+              "description": "Documentation only; ignored by the engine.",
+              "type": "string"
+            },
+            "simplicityhl.simf_fn": {
+              "additionalProperties": false,
+              "description": "Call a named function in a `.simf` file after inputs are resolved. The function is compiled with `compile_params` as param:: constants. Its runtime input is read from `input` (an expression, e.g. `\"{params.STATE_BYTES}\"`). The return value is stored as the param value.",
+              "patternProperties": {
+                "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+                "^\\$": {}
+              },
+              "properties": {
+                "$comment": {
+                  "description": "Documentation only; ignored by the engine.",
+                  "type": "string"
+                },
+                "compile_params": {
+                  "default": [],
+                  "description": "Compile-time param names from ctx to pass as `param::` constants to the function.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "fn": {
+                  "default": null,
+                  "description": "Name of the function to call. If omitted the file must define exactly one function.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "input": {
+                  "description": "The runtime input value, as an expression, e.g. `\"{params.STATE_BYTES}\"`. Omit for zero-argument functions.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "program": {
+                  "description": "The name of an entry in [`Manifest::programs`]. Give this or `simf`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "simf": {
+                  "description": "Path to the `.simf` file, relative to the manifest. Give this or `program`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "simf_hash": {
+                  "description": "The content hash of `simf`, as in [`ProgramDef::hash`].",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "simplicity_hl_version": {
+                  "description": "The SimplicityHL versions `simf` is written for.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "simplicityhl.simf_fn"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What `simplicityhl` adds to `ComputeSpec`."
+    },
+    "Input": {
+      "description": "What `simplicityhl` adds to `Input`.",
+      "properties": {
+        "simplicityhl.witnesses": {
+          "description": "Simplicity witnesses for this input: map of witness name → definition.\n\nMust name **every** witness the input's program declares, and nothing else. A definition is either an object carrying a `type` — `simplicityhl` (a concrete value), `Signature` (a BIP340 signature the engine computes), `taproot_leaf` (a leaf selector, which is not a program witness and so is exempt from both halves of that rule) — or the bare string `\"unused\"` for a witness this spending path does not depend on, which supplies the zero its pruned branch wants.\n\nNothing is inferred from an omission. Anything left out is an error, at `validate` time against the `.simf` and again at run time against the compiled program."
+        }
+      }
+    },
+    "Manifest": {
+      "description": "What `simplicityhl` adds to `Manifest`.",
+      "properties": {
+        "simplicityhl.compiler": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SimplicityHl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SimplicityHL toolchain settings for this manifest's `.simf` programs."
+        },
+        "simplicityhl.programs": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ProgramDef"
+          },
+          "description": "Named Simplicity programs, each pinned by hash and optionally by compiler version.\n\nOne of two ways to reference a program: a `utxo_type` script or a computed param names an entry here with `\"program\"`, instead of giving a `source` / `simf` path directly. Both forms may be mixed; see [`crate::programs`].",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "OutputDestination": {
+      "anyOf": [
+        {
+          "properties": {
+            "simplicityhl.compile_params": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Per-site compile-param overrides for this destination, resolved against the action's params.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "utxo_type"
+          ]
+        }
+      ],
+      "description": "What `simplicityhl` adds to `OutputDestination`."
+    },
+    "ProgramDef": {
+      "additionalProperties": false,
+      "description": "One entry of [`Manifest::programs`]: a Simplicity program file and what pins it.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
+      "properties": {
+        "$comment": {
+          "description": "Documentation only; ignored by the engine.",
+          "type": "string"
+        },
+        "$description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hash": {
+          "description": "The file's content hash, self-describing: `\"sha256:<lowercase hex>\"`, over the file's exact bytes. Optional while developing; a manifest with an unhashed program is *unpinned*, which wallets refuse.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "simplicity_hl_version": {
+          "description": "The SimplicityHL versions this program is written for, as a semver requirement. Overrides [`SimplicityHl::version`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Path to the `.simf` file, relative to the manifest.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "SimplicityHl": {
+      "additionalProperties": false,
+      "description": "SimplicityHL toolchain settings — how the `.simf` programs are compiled, as distinct from what the protocol does.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
+      "properties": {
+        "$comment": {
+          "description": "Documentation only; ignored by the engine.",
+          "type": "string"
+        },
+        "debug_symbols": {
+          "default": false,
+          "description": "Whether covenant `.simf` programs are compiled with debug symbols included.\n\nThis changes the program's CMR **and therefore every covenant address**, because `assert!`/`panic!` embed source info into `fail`-node commitments. Set it to match the toolchain of any protocol this manifest must interoperate with — e.g. `true` for simplicity-lending / `smplx-sdk`, which compiles with debug symbols on.\n\nDefaults to `false` (production; debug symbols are a transitional feature).",
+          "type": "boolean"
+        },
+        "unstable_features": {
+          "description": "Unstable SimplicityHL compiler features this manifest's programs are allowed to use — the manifest form of `simc -Z <name>`, one entry per feature:\n\n```json \"simplicity_hl\": { \"unstable_features\": [\"enums\"] } ```\n\nThe compiler rejects gated syntax unless the feature is enabled, so a program using `enum` fails to compile until `\"enums\"` is listed here. Enabling a feature the programs don't use is harmless: this only lifts a restriction, it never changes generated code, and therefore never changes a CMR or covenant address.\n\nManifest-wide rather than per-`utxo_type`, mirroring `simc`'s own per-invocation `-Z` flag — the whole point of a gate is that a reader can see, in one place, which unstable syntax this protocol depends on.\n\nDefaults to empty: nothing unstable is enabled.",
+          "items": {
+            "$ref": "#/definitions/UnstableFeatureName"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "The SimplicityHL versions every program in this manifest is written for, as a semver requirement (`\"0.7.1\"` means `^0.7.1`, as in Cargo and in SimplicityHL's own `simc \"<range>\";` directive).\n\nA per-program `simplicity_hl_version` overrides this, and this overrides a program's own `simc` directive. It can only *narrow* that directive, never widen it: the compiler still refuses a source whose directive it does not satisfy. What this adds is a requirement a wallet can check from the manifest alone, and one that covers sources which cannot be edited to carry a directive — a byte-exact copy of another protocol's program, say, where any added line would move every debug-symbol position and with it the program's address.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TapleafParam": {
+      "additionalProperties": false,
+      "description": "A single entry in a `ParamCompute::Tapleaf` params map. Combines the value reference (compile-param name or literal) with an optional type hint.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
+      "properties": {
+        "$comment": {
+          "description": "Documentation only; ignored by the engine.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Manifest type, e.g. `\"liquid.asset_id\"`, `\"u64\"`, `\"bool\"`. When absent, the type is inferred from the compile-param of the same name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "A compile-param name reference OR a string literal like `\"1\"`, `\"true\"`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "TaprootLeafKind": {
+      "description": "The hashing scheme for a [`TaprootLeafSpec`]'s payload.",
+      "oneOf": [
+        {
+          "description": "Elements taproot data leaf — the only scheme the engine implements.",
+          "enum": [
+            "tapdata"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "TaprootLeafPayloadItem": {
+      "anyOf": [
+        {
+          "description": "Hex literal taken as raw bytes, e.g. \"0x01\". Whole bytes only.",
+          "pattern": "^(?:0[xX])?(?:[0-9a-fA-F]{2})*$",
+          "type": "string"
+        },
+        {
+          "description": "Computed value, resolved against the run's params/instance fields and encoded per `type` / `endian` / `pad_to`.",
+          "properties": {
+            "align": {
+              "description": "Which end of the padded field the value occupies. Defaults to `right`.",
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "endian": {
+              "description": "Byte order for the integer types. Defaults to little-endian.",
+              "enum": [
+                "be",
+                "le"
+              ]
+            },
+            "pad_to": {
+              "description": "Pad the encoded value to this width in bytes — 32 for a slot the program hashes with `sha_256_ctx_8_add_32`.",
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "u8",
+                "u16",
+                "u32",
+                "u64",
+                "bytes32",
+                "bytes",
+                "pubkey"
+              ]
+            },
+            "value": {
+              "description": "An expression in braces (`{params.X}`, `{instance.X}`, `{<input_id>.<field>}`, a param's name), or a literal.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reference to a `state_vars` entry; its `default_value` is encoded as a single u8.",
+          "properties": {
+            "state_var": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state_var"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One item of a taproot leaf payload. Items are concatenated, in order, into the bytes that get hashed as the leaf."
+    },
+    "TaprootLeafSpec": {
+      "additionalProperties": false,
+      "description": "Describes one additional taproot leaf appended to the Simplicity program leaf.\n\nEach leaf's payload is hashed as `tapdata` — `SHA256(SHA256(\"TapData\") ‖ SHA256(\"TapData\") ‖ payload)`, which is the value a program computes with `jet::tapdata_init()`, `sha_256_ctx_8_add_*` and `finalize` — then folded into the tap tree with `TapBranch/elements` in declaration order, matching `jet::build_tapbranch`. The payload's **width must match what the `.simf` hashes**: `sha_256_ctx_8_add_32` wants exactly 32 bytes, `add_8` exactly 8. A mismatch yields a perfectly valid address that the covenant then refuses to recognize as its own.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
+      "properties": {
+        "$comment": {
+          "description": "Documentation only; ignored by the engine.",
+          "type": "string"
+        },
+        "payload": {
+          "description": "Ordered payload items, concatenated into this leaf's byte string.",
+          "items": {
+            "$ref": "#/definitions/TaprootLeafPayloadItem"
+          },
+          "type": "array"
+        },
+        "type": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TaprootLeafKind"
+            }
+          ],
+          "description": "How the payload is hashed. Only `tapdata` is implemented, and it was previously accepted as a free string — so any other spelling was silently hashed as tapdata anyway, producing an address whose derivation nobody had written down."
+        }
+      },
+      "required": [
+        "payload",
+        "type"
+      ],
+      "type": "object"
+    },
+    "UnstableFeatureName": {
+      "description": "Unstable SimplicityHL compiler feature (`simc -Z <name>`).\n- imports — Module system syntax: 'use' imports, 'mod' modules, 'as' aliases, 'crate::' paths\n- enums — Enum syntax: 'enum' declarations and 'EnumName::Variant' match expressions",
+      "enum": [
+        "imports",
+        "enums"
+      ],
+      "type": "string"
+    },
+    "UtxoScript": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]*::[a-z0-9][a-z0-9_-]*\\.": {},
+        "^\\$": {}
+      },
+      "properties": {
+        "$comment": {
+          "description": "Documentation only; ignored by the engine.",
+          "type": "string"
+        },
+        "compile_params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Per-utxo-type compile param remappings: simf_param_name → compile_param_reference. e.g. `{ \"SCRIPT_HASH\": \"LENDING_COV_HASH\" }` passes the value of LENDING_COV_HASH to the simf as SCRIPT_HASH.",
+          "type": "object"
+        },
+        "extra_leaves": {
+          "items": {
+            "$ref": "#/definitions/TaprootLeafSpec"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "The name of an entry in [`Manifest::programs`]. Give this or `source`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "simplicity_hl_version": {
+          "description": "The SimplicityHL versions `source` is written for, as in [`ProgramDef::simplicity_hl_version`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "Path to the `.simf` file, relative to the manifest. Give this or `program`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_hash": {
+          "description": "The content hash of `source`, as in [`ProgramDef::hash`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "UtxoType": {
+      "description": "What `simplicityhl` adds to `UtxoType`.",
+      "properties": {
+        "simplicityhl.script": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UtxoScript"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "description": "The fields the `simplicityhl` extension adds to a manifest. Each entry of `definitions` is either what the extension adds to the definition of that name, or a type those additions use. To validate a whole manifest, use https://raw.githubusercontent.com/stringhandler/txmanifest-wallet/main/schema/txmanifest.full.schema.json.",
+  "title": "txmanifest extension: simplicityhl",
+  "x-depends-on": [
+    "simplicity"
+  ]
+}
