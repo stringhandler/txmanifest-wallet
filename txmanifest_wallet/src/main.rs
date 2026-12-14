@@ -1217,6 +1217,7 @@ fn main() -> Result<()> {
                 } else {
                     tx_manifest_lib::programs::Unpinned::Refuse
                 },
+                lifecycle::MissingField::Prompt,
             )
             .map(drop)
         }

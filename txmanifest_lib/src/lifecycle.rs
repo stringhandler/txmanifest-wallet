@@ -452,6 +452,19 @@ impl std::fmt::Display for DryRunFailed {
 
 impl std::error::Error for DryRunFailed {}
 
+/// What a run does about a template field that its instance and params don't supply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingField {
+    /// Ask at the terminal. What the CLI does.
+    Prompt,
+    /// Take the field's default, or leave it unset. An action that doesn't read the field
+    /// runs without it, and one that does fails where it reads it. For a caller with no
+    /// terminal, which may hold only part of an instance: a watcher that learned a
+    /// contract's terms from the chain has the values its covenant commits to, but not,
+    /// say, the address behind a script hash.
+    LeaveUnset,
+}
+
 /// Run the interactive wallet lifecycle for the given action in a manifest file.
 ///
 /// Returns what the execution dry runs said. A failed dry run doesn't stop the run, which
@@ -490,6 +503,7 @@ pub fn run(
     // Whether a manifest whose programs are not all pinned may run. Only the CLI's
     // development flag passes `Allow`; see `crate::programs`.
     unpinned: crate::programs::Unpinned,
+    missing_field: MissingField,
 ) -> Result<RunReport> {
     let mut report = RunReport::default();
     let result = run_inner(
@@ -509,6 +523,7 @@ pub fn run(
         export_pset_path,
         debug_jets,
         unpinned,
+        missing_field,
         &mut report,
     );
     match result {
@@ -551,6 +566,7 @@ fn run_inner(
     // Whether a manifest whose programs are not all pinned may run. Only the CLI's
     // development flag passes `Allow`; see `crate::programs`.
     unpinned: crate::programs::Unpinned,
+    missing_field: MissingField,
     report: &mut RunReport,
 ) -> Result<()> {
     // ------------------------------------------------------------------
@@ -757,9 +773,10 @@ fn run_inner(
             {
                 ctx.set_compile_param(field_name, v);
                 loaded_fields += 1;
-            } else if action.create_instance.is_none() {
+            } else if action.create_instance.is_some() {
+                // A constructor: every field is an output computed by create_instance.
+            } else if missing_field == MissingField::Prompt {
                 // Not in instance or overrides — prompt, pre-filling with default if set.
-                // Skipped for constructors: every field is an output computed by create_instance.
                 let value = prompt::prompt_param(
                     field_name,
                     &field_def.type_,
@@ -767,6 +784,13 @@ fn run_inner(
                     field_def.default.as_deref(),
                 )?;
                 ctx.set_compile_param(field_name, value);
+            } else if let Some(default) = &field_def.default {
+                ctx.set_compile_param(field_name, default);
+            } else {
+                println!(
+                    "  {} Template field {field_name} isn't in the instance — left unset.",
+                    style("·").dim()
+                );
             }
         }
         if loaded_fields > 0 {
@@ -4915,7 +4939,9 @@ pub struct HeadlessResult {
 /// `extra_params` must include every action param (e.g. `STATE_BYTES`,
 /// `NEW_STATE_BYTES`, `NETWORK_FEE`) plus `fee_rate` (sat/vb as a float
 /// string) to prevent the interactive fee prompt.
-/// The instance file at `instance_path` must supply all compile params.
+/// The instance file at `instance_path` must supply every template field the action
+/// reads. A field it lacks is never prompted for: it takes its default or stays unset
+/// ([`MissingField::LeaveUnset`]), so an action that reads it fails there.
 ///
 /// Takes a [`crate::target::Target`] rather than a network name: the config it reaches
 /// the chain through is the caller's to choose, not a global this function reads.
@@ -5003,6 +5029,7 @@ pub fn run_headless(
         Some(&export_path),
         false, // debug_jets
         crate::programs::Unpinned::Refuse,
+        MissingField::LeaveUnset,
     );
 
     // Best-effort cleanup of temp files regardless of run_result.
