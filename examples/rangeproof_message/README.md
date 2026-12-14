@@ -23,15 +23,17 @@ Any confidential output may carry one, with `rangeproof_embed`:
   "kind": 1,
   "content": "params.content",
   "tags": [["t", "liquid"]],
-  "sign_with": "wallet"          // or a BIP32 path
+  "sign_with": "wallet"          // or a NIP-06 path, m/44h/1237h/<account>h/0/0
 } }
 ```
 
 For the nostr form the wallet fills in `pubkey`, `id` and `sig`, so what lands on chain is
 a complete NIP-01 event a relay will accept. The manifest never carries a secret:
 `sign_with` names a wallet key, and the nostr identity is that key's x-only pubkey, the
-one `info` prints. The wallet's oracle key is refused: an oracle key signs attestations
-and nothing else.
+one `info` prints. No other key may sign: the signer's pubkey is published as the
+event's author, so a manifest can't name the key behind one of the wallet's addresses.
+Only text notes (kind 1) and long-form articles (kind 30023) are signed. Before
+broadcast the preview shows the event's kind, every tag and the whole content.
 
 A manifest with a `rangeproof_embed` declares `"requires": ["embed"]`, so a
 wallet that can't write a rangeproof's message refuses it up front instead of sending the
@@ -56,7 +58,3 @@ tx-manifest-wallet read-messages --wallet wallet.json
 
 `read-messages` reads only the wallet's own outputs, since the blinding key is what
 unlocks a message. Send to one of your own confidential addresses to read it back.
-
-The frame is byte-compatible with
-[`liquidrangeproof`](https://github.com/stringhandler/liquidrangeproof) and the
-`liquid-nostr-bridge` relay, so outputs written here can be read by those tools.

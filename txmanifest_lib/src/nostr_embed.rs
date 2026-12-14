@@ -9,9 +9,9 @@
 //! and the bridge cannot forge an event on this author's behalf. It also runs on a view
 //! key that cannot spend, so reading the chain and writing to nostr stay separate powers.
 //!
-//! The `nostr` crate does the framing and the id, at the same major version the
-//! `liquid-nostr-bridge` relay verifies with — a writer and a reader that disagree about
-//! NIP-01 serialization fail silently, so they are held to one implementation.
+//! The `nostr` crate does the framing and the id — a writer and a reader that disagree
+//! about NIP-01 serialization fail silently, so both are held to a real implementation
+//! rather than a hand-rolled one.
 
 use anyhow::{Context, Result};
 use nostr::prelude::*;
@@ -41,14 +41,19 @@ pub fn build(
     wallet: &WalletFile,
 ) -> Result<SignedEvent> {
     let key_spec = spec.sign_with.as_deref().unwrap_or("wallet");
-    let key_path = crate::wallet::resolve_key_path(wallet, &eval::eval_text(key_spec, ctx)?)?;
+    let key_path = crate::wallet::resolve_nostr_key_path(wallet, &eval::eval_text(key_spec, ctx)?)?;
+    anyhow::ensure!(
+        NostrEmbed::kind_name(spec.kind()).is_some(),
+        "nostr kind {} may not be signed from a manifest",
+        spec.kind()
+    );
     let sk = crate::wallet::derive_secret_key(wallet, &key_path)?;
     let keys = Keys::new(SecretKey::from_slice(&sk.secret_bytes()).map_err(|e| {
         anyhow::anyhow!("Derived key at '{key_path}' is not a valid nostr key: {e}")
     })?);
 
     let content = eval::eval_text(&spec.content, ctx).context("nostr content")?;
-    let mut builder = EventBuilder::new(Kind::from(spec.kind.unwrap_or(1)), &content);
+    let mut builder = EventBuilder::new(Kind::from(spec.kind()), &content);
 
     for (i, tag) in spec.tags.as_deref().unwrap_or_default().iter().enumerate() {
         let resolved: Vec<String> = tag
@@ -198,12 +203,13 @@ mod tests {
         let w = wallet();
         let ctx = ExecutionContext::new();
         let mut s = spec("from another key");
-        s.sign_with = Some("m/86h/1h/7h/0/0".to_string());
+        s.sign_with = Some("m/44'/1237'/7'/0/0".to_string());
 
         let signed = build(&s, &ctx, &w).unwrap();
+        assert_eq!(signed.key_path, "m/44h/1237h/7h/0/0");
         assert_eq!(
             signed.pubkey,
-            crate::wallet::derive_schnorr_pubkey(&w, "m/86h/1h/7h/0/0").unwrap()
+            crate::wallet::derive_schnorr_pubkey(&w, "m/44h/1237h/7h/0/0").unwrap()
         );
         assert_ne!(
             signed.pubkey,
@@ -211,17 +217,67 @@ mod tests {
         );
     }
 
-    /// An oracle key signs attestations and nothing else, so it is refused however it is
-    /// named.
+    /// The author's pubkey is published, so a manifest may not choose a key this wallet
+    /// uses for anything else: not the oracle key, which signs attestations and nothing
+    /// else, and not the key behind a receive address.
     #[test]
-    fn the_oracle_key_never_signs_an_event() {
+    fn only_a_nostr_key_signs_an_event() {
         let w = wallet();
         let ctx = ExecutionContext::new();
-        let mut s = spec("as the oracle");
-        for key in ["oracle", crate::wallet::oracle_key_path(&w)] {
+        let mut s = spec("as someone else");
+        for key in [
+            "oracle",
+            "m/84h/1776h/0h/0/0",
+            "m/84h/1h/0h/0/0",
+            "m/44h/1237h/0h/0/1",
+        ] {
             s.sign_with = Some(key.to_string());
-            assert!(build(&s, &ctx, &w).is_err(), "{key}");
+            let err = build(&s, &ctx, &w).unwrap_err().to_string();
+            assert!(err.contains("Unknown key"), "{key}: {err}");
         }
+    }
+
+    /// A manifest decides what is signed, so the kinds that rewrite a profile, replace a
+    /// contact list or delete other events are refused outright.
+    #[test]
+    fn only_an_allowed_kind_is_signed() {
+        let w = wallet();
+        let ctx = ExecutionContext::new();
+        let mut s = spec("not a note");
+        for kind in [0, 3, 5] {
+            s.kind = Some(kind);
+            let err = build(&s, &ctx, &w).unwrap_err().to_string();
+            assert!(err.contains("may not be signed"), "kind {kind}: {err}");
+        }
+    }
+
+    /// Literal text is literal. `fee` and a bare param name mean something in an amount
+    /// formula; in a note, a tag or a key name they are just words.
+    #[test]
+    fn only_a_written_reference_is_resolved() {
+        let w = wallet();
+        let mut ctx = ExecutionContext::new();
+        ctx.set_param("content", "the note");
+        ctx.set_param("wallet", "m/84h/1776h/0h/0/0");
+        let mut s = spec("fee");
+        s.tags = Some(vec![vec!["t".to_string(), "content".to_string()]]);
+        s.sign_with = Some("wallet".to_string());
+
+        let signed = build(&s, &ctx, &w).unwrap();
+        assert_eq!(signed.key_path, crate::wallet::wallet_key_path(&w));
+        let event = Event::from_json(String::from_utf8(signed.json).unwrap()).unwrap();
+        assert_eq!(event.content, "fee");
+        let tags: Vec<Vec<String>> = event.tags.iter().map(|t| t.clone().to_vec()).collect();
+        assert_eq!(tags[0][1], "content");
+    }
+
+    /// `validate` subtracts this from the capacity, so it must never overstate.
+    #[test]
+    fn the_envelope_lower_bound_holds() {
+        let mut s = spec("");
+        s.created_at = Some(serde_json::json!(0u64));
+        let signed = build(&s, &ExecutionContext::new(), &wallet()).unwrap();
+        assert_eq!(signed.json.len(), crate::rangeproof::NOSTR_ENVELOPE_MIN);
     }
 
     /// A reference that resolves to nothing must not be published as its own name.

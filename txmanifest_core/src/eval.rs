@@ -63,8 +63,12 @@ pub fn eval_destination_str(dest: &str, ctx: &ExecutionContext) -> Option<String
     resolve_ref(dest, ctx)
 }
 
-/// Resolve a free-text value: a whole-string reference (`params.X`, `instance.X`, an
-/// input attribute) becomes its value; anything else is taken literally.
+/// Resolve a free-text value: a whole-string reference (`params.X`, `instance.X`,
+/// `inputs.<id>.<field>`) becomes its value; anything else is taken literally.
+///
+/// Only a string [`is_reference`] recognises is looked up. The arithmetic resolver also
+/// answers to `fee` and to a bare param name, which is right in a formula and wrong in
+/// prose: a note that reads "fee" must not be published as a number.
 ///
 /// Deliberately all-or-nothing rather than interpolating `{{…}}` inside prose: an
 /// author writing a rangeproof message or a nostr `content` field is writing text, and
@@ -74,13 +78,11 @@ pub fn eval_destination_str(dest: &str, ctx: &ExecutionContext) -> Option<String
 /// A string written as a reference that resolves to nothing is an error. Taken literally
 /// it would publish `params.mesage` as the message.
 pub fn eval_text(text: &str, ctx: &ExecutionContext) -> anyhow::Result<String> {
-    match resolve_ref(text.trim(), ctx) {
-        Some(value) => Ok(value),
-        None if is_reference(text) => {
-            anyhow::bail!("'{}' does not resolve to a value", text.trim())
-        }
-        None => Ok(text.to_string()),
+    if !is_reference(text) {
+        return Ok(text.to_string());
     }
+    resolve_ref(text.trim(), ctx)
+        .ok_or_else(|| anyhow::anyhow!("'{}' does not resolve to a value", text.trim()))
 }
 
 /// True when a string is written as a whole-string reference, to be resolved when a

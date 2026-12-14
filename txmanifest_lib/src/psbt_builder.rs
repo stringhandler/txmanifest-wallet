@@ -828,6 +828,14 @@ mod tests {
             .to_string();
         assert!(err.contains("always explicit"), "{err}");
 
+        // A rangeproof message, which would otherwise be dropped without a word.
+        let mut pset = covenant_pset_request(policy());
+        pset.outputs[0].rangeproof_embed = Some(b"nowhere to go".to_vec());
+        let err = from_pset_request(&pset, None)
+            .expect_err("rangeproof message")
+            .to_string();
+        assert!(err.contains("no rangeproofs"), "{err}");
+
         // Pinned blinding factors on a covenant input.
         let mut pset = covenant_pset_request(policy());
         if let crate::pset_builder::PsetInput::Covenant { blinding, .. } = &mut pset.inputs[0] {
@@ -1219,6 +1227,9 @@ pub fn from_pset_request(
         }
         if out.blinding.is_some() {
             bail!("output #{i} pins blinding factors, which Bitcoin has no way to express");
+        }
+        if out.rangeproof_embed.is_some() {
+            bail!("output #{i} carries a rangeproof message, but Bitcoin has no rangeproofs");
         }
         if out.asset != policy {
             bail!(

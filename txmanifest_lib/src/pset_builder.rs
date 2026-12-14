@@ -300,9 +300,9 @@ fn blind_with_pinned_factors(
     for i in embeds.keys() {
         if !to_blind.contains(i) {
             anyhow::bail!(
-                "Output {i} carries a rangeproof message but is not being blinded — there is \
-                 no rangeproof to put it in. Set \"confidential\": true on that output, or \
-                 drop its `rangeproof_embed`."
+                "Output #{i} carries a rangeproof message but is not being blinded, so there \
+                 is no rangeproof to put it in. It must pay a confidential address and must \
+                 not set \"confidential\": false."
             );
         }
     }

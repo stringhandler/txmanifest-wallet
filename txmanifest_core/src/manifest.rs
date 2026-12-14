@@ -1136,10 +1136,6 @@ impl JsonSchema for OutputDestination {
     }
 }
 
-/// Deserialize a hand-written JSON Schema fragment into schemars' representation.
-///
-/// The alternative is assembling `SchemaObject`s field by field, which for a `anyOf` of
-/// object shapes is several times the code and reads nothing like the schema it produces.
 /// A message carried inside a confidential output's value rangeproof.
 ///
 /// Elements uses only the first 64 bytes of a rangeproof's message field and leaves the
@@ -1177,13 +1173,18 @@ pub enum RangeproofEmbed {
 /// republishes it is only a transport — it cannot forge events on this author's behalf.
 ///
 /// The signature is made by a key this wallet derives, so the manifest never carries a
-/// secret. `sign_with` names it: `"wallet"` (the general signing key, the default) or a
-/// literal BIP32 path. The resulting nostr identity is that key's
-/// x-only pubkey — the same one `tx-manifest-wallet info` prints.
+/// secret. `sign_with` names it: `"wallet"` (the general signing key, the default, whose
+/// x-only pubkey `tx-manifest-wallet info` prints) or a NIP-06 path,
+/// `m/44h/1237h/<account>h/0/0`. No other path is accepted: a manifest must not be able
+/// to publish, as a nostr identity, the key behind one of the wallet's own addresses.
+///
+/// Only the kinds in [`NostrEmbed::KINDS`] may be signed. An event is signed on a
+/// manifest's say-so, and a kind that rewrites a profile, a contact list or deletes other
+/// events is not something a payment screen can make legible.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NostrEmbed {
-    /// Event kind. Defaults to 1 (a text note).
+    /// Event kind: 1 (a text note, the default) or 30023 (a long-form article).
     pub kind: Option<u16>,
     /// Event content. `params.X` / `instance.X` references are resolved first.
     pub content: String,
@@ -1193,9 +1194,53 @@ pub struct NostrEmbed {
     /// Unix seconds. Defaults to the moment the transaction is built. Pin it only when
     /// a reproducible event id matters, since it is part of what the id commits to.
     pub created_at: Option<serde_json::Value>,
-    /// Which wallet key signs: `"wallet"` (default) or a BIP32 path such
-    /// as `"m/86h/1h/7h/0/0"`. May be a reference resolving to one of those.
+    /// Which wallet key signs: `"wallet"` (default) or a NIP-06 path such as
+    /// `"m/44h/1237h/0h/0/0"`. May be a reference resolving to one of those.
     pub sign_with: Option<String>,
+}
+
+impl NostrEmbed {
+    /// The event kinds a manifest may have the wallet sign, with the name shown to the
+    /// signer.
+    pub const KINDS: [(u16, &'static str); 2] = [(1, "text note"), (30023, "long-form article")];
+
+    /// The kind this event will be signed as.
+    pub fn kind(&self) -> u16 {
+        self.kind.unwrap_or(1)
+    }
+
+    /// The display name of an allowed kind, or `None` for one a wallet must refuse.
+    pub fn kind_name(kind: u16) -> Option<&'static str> {
+        Self::KINDS
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, name)| *name)
+    }
+
+    /// The account of a NIP-06 key path, `m/44h/1237h/<account>h/0/0`, or `None` if
+    /// `path` is anything else. Hardened steps may be written `h` or `'`.
+    pub fn nip06_account(path: &str) -> Option<u32> {
+        let path = path.trim();
+        let rest = path
+            .strip_prefix("m/")
+            .or_else(|| path.strip_prefix("M/"))?;
+        let hardened = |s: &str| -> Option<u32> {
+            let n = s.strip_suffix('h').or_else(|| s.strip_suffix('\''))?;
+            // Digits only: `u32::from_str` would also take a leading `+`.
+            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| n.parse::<u32>().ok())
+                .flatten()
+                .filter(|n| *n < 0x8000_0000)
+        };
+        match rest.split('/').collect::<Vec<_>>().as_slice() {
+            [purpose, coin, account, "0", "0"]
+                if hardened(purpose) == Some(44) && hardened(coin) == Some(1237) =>
+            {
+                hardened(account)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Object keys `rangeproof_embed` accepts. Kept next to the parser so the schema, the
@@ -1291,11 +1336,35 @@ impl JsonSchema for RangeproofEmbed {
     }
 }
 
+/// Deserialize a hand-written JSON Schema fragment into schemars' representation.
+///
+/// The alternative is assembling `SchemaObject`s field by field, which for a `anyOf` of
+/// object shapes is several times the code and reads nothing like the schema it produces.
 fn subschema(value: serde_json::Value) -> schemars::schema::Schema {
     serde_json::from_value(value).expect("hand-written subschema is a valid JSON Schema")
 }
 
 impl Output {
+    /// Why this output can never be blinded, as a phrase to put before "output", or
+    /// `None` when it can be.
+    ///
+    /// Read from the destination alone, so it is the same answer in `validate` and in a
+    /// build. An output it passes may still turn out explicit — an unblinded address,
+    /// `"confidential": false` — which only the builder can see.
+    pub fn never_blinded(&self) -> Option<&'static str> {
+        match &*self.destination {
+            serde_json::Value::String(d) if d == "change" => Some("a change"),
+            serde_json::Value::Object(m) => match m.get("type").and_then(|v| v.as_str()) {
+                Some("op_return") => Some("an OP_RETURN"),
+                Some("burn") => Some("a burn"),
+                Some("fee") => Some("the fee"),
+                _ if m.contains_key("script_hash") => Some("a script_hash"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// This output's short human-readable label, if it declares one.
     /// See [`Input::ui_label`] for why `description` is not a fallback here.
     pub fn ui_label(&self) -> Option<&str> {
@@ -1875,7 +1944,7 @@ impl Manifest {
                 .flatten()
                 .filter_map(|o| o.rangeproof_embed.as_ref())
             {
-                caps.insert(Capability::RANGEPROOF_EMBED);
+                caps.insert(Capability::EMBED);
                 if matches!(embed, RangeproofEmbed::Nostr(_)) {
                     caps.insert(Capability::NOSTR);
                 }

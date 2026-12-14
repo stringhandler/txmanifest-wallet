@@ -1105,9 +1105,6 @@ fn check_utxo_site(
     }
 }
 
-/// Validate an output `destination` and return whether it requires an explicit
-/// `amount_sat` (covenant, wallet, address, and script_hash destinations do;
-/// change, op_return/burn, fee, and conditional destinations do not).
 /// Static checks on an output's `rangeproof_embed`.
 ///
 /// A rangeproof message only exists on a confidential output, and the destinations the
@@ -1123,19 +1120,7 @@ fn check_rangeproof_embed(
 
     let loc = format!("{loc}.rangeproof_embed");
 
-    // Destinations that are never blinded, so there is no rangeproof to write into.
-    let unblindable = match &*output.destination {
-        serde_json::Value::String(d) if d == "change" => Some("change"),
-        serde_json::Value::Object(m) => match m.get("type").and_then(|v| v.as_str()) {
-            Some("op_return") => Some("an OP_RETURN"),
-            Some("burn") => Some("a burn"),
-            Some("fee") => Some("the fee"),
-            _ if m.contains_key("script_hash") => Some("a script_hash"),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some(kind) = unblindable {
+    if let Some(kind) = output.never_blinded() {
         report.error(
             loc.clone(),
             format!("{kind} output is never blinded, so it has no rangeproof to carry a message"),
@@ -1163,30 +1148,45 @@ fn check_rangeproof_embed(
             }
         }
         RangeproofEmbed::Nostr(nostr) => {
+            use crate::manifest::NostrEmbed;
+
+            if NostrEmbed::kind_name(nostr.kind()).is_none() {
+                report.error(
+                    format!("{loc}.nostr.kind"),
+                    format!(
+                        "kind {} may not be signed from a manifest; allowed: {}",
+                        nostr.kind(),
+                        NostrEmbed::KINDS
+                            .iter()
+                            .map(|(k, name)| format!("{k} ({name})"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+            }
             if let Some(spec) = &nostr.sign_with {
                 if spec.trim() != "wallet"
-                    && !spec.trim().starts_with("m/")
+                    && NostrEmbed::nip06_account(spec).is_none()
                     && !crate::eval::is_reference(spec)
                 {
                     report.error(
                         format!("{loc}.nostr.sign_with"),
                         format!(
-                            "unknown signing key '{spec}'; expected \"wallet\", a BIP32 path starting \
-                             with \"m/\", or a reference resolving to one"
+                            "unknown signing key '{spec}'; expected \"wallet\", a NIP-06 path \
+                             (m/44h/1237h/<account>h/0/0), or a reference resolving to one"
                         ),
                     );
                 }
             }
-            if nostr.content.len() > crate::rangeproof::MAX_PAYLOAD
-                && !crate::eval::is_reference(&nostr.content)
-            {
+            // The event wraps its content in an id, a pubkey and a signature.
+            let room = crate::rangeproof::MAX_PAYLOAD - crate::rangeproof::NOSTR_ENVELOPE_MIN;
+            if nostr.content.len() > room && !crate::eval::is_reference(&nostr.content) {
                 report.error(
                     format!("{loc}.nostr.content"),
                     format!(
-                        "content is {} bytes; a rangeproof holds {} including the event's \
-                         JSON framing and signature",
+                        "content is {} bytes; at most {room} fit once the event's id, pubkey \
+                         and signature are added",
                         nostr.content.len(),
-                        crate::rangeproof::MAX_PAYLOAD
                     ),
                 );
             }
@@ -1195,6 +1195,9 @@ fn check_rangeproof_embed(
     }
 }
 
+/// Validate an output `destination` and return whether it requires an explicit
+/// `amount_sat` (covenant, wallet, address, and script_hash destinations do;
+/// change, op_return/burn, fee, and conditional destinations do not).
 fn check_destination(
     report: &mut Report,
     utxo_types: &std::collections::BTreeMap<String, crate::manifest::UtxoType>,
@@ -1633,7 +1636,7 @@ mod tests {
         for (output, expect) in [
             (
                 r#"{"id":"o","destination":"change","asset":"lbtc","rangeproof_embed":"x"}"#,
-                "change output is never blinded",
+                "a change output is never blinded",
             ),
             (
                 r#"{"id":"o","destination":{"type":"op_return"},"asset":"lbtc","rangeproof_embed":"x"}"#,
@@ -1715,7 +1718,7 @@ mod tests {
             validate_embed(r#"{"nostr":{"content":"hi","sign_with":"params.author"}}"#).is_empty()
         );
 
-        for key in ["wallet", "m/86h/1h/7h/0/0"] {
+        for key in ["wallet", "m/44h/1237h/0h/0/0", "M/44'/1237'/7'/0/0"] {
             assert!(
                 validate_embed(&format!(
                     r#"{{"nostr":{{"content":"hi","sign_with":"{key}"}}}}"#
@@ -1724,10 +1727,41 @@ mod tests {
                 "'{key}' is a valid signing key"
             );
         }
+        // Anything else is refused, above all a path to one of the wallet's own keys.
+        for key in [
+            "treasurer",
+            "oracle",
+            "m/84h/1776h/0h/0/0",
+            "m/44h/1237h/0h/0/1",
+        ] {
+            assert!(
+                validate_embed(&format!(
+                    r#"{{"nostr":{{"content":"hi","sign_with":"{key}"}}}}"#
+                ))
+                .contains(&format!("unknown signing key '{key}'")),
+                "'{key}' must be refused"
+            );
+        }
+
+        // A kind that edits a profile, a contact list or other events is not signable.
         assert!(
-            validate_embed(r#"{"nostr":{"content":"hi","sign_with":"treasurer"}}"#)
-                .contains("unknown signing key 'treasurer'")
+            validate_embed(r#"{"nostr":{"content":"hi","kind":30023}}"#).is_empty(),
+            "a long-form article is allowed"
         );
+        for kind in [0, 3, 5] {
+            assert!(
+                validate_embed(&format!(r#"{{"nostr":{{"content":"hi","kind":{kind}}}}}"#))
+                    .contains(&format!("kind {kind} may not be signed")),
+                "kind {kind} must be refused"
+            );
+        }
+
+        // Content is measured against what is left once the event is wrapped around it.
+        let room = crate::rangeproof::MAX_PAYLOAD - crate::rangeproof::NOSTR_ENVELOPE_MIN;
+        let fits = format!(r#"{{"nostr":{{"content":"{}"}}}}"#, "x".repeat(room));
+        let over = format!(r#"{{"nostr":{{"content":"{}"}}}}"#, "x".repeat(room + 1));
+        assert!(validate_embed(&fits).is_empty());
+        assert!(validate_embed(&over).contains("at most 2792 fit"));
     }
 
     /// Writing a rangeproof's message, and signing a nostr event to put there, are things a

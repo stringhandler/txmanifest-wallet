@@ -49,11 +49,13 @@ unless it uses a Simplicity program without declaring `simplicity`.
 - **`rangeproof_embed`** on an output: a message carried inside a confidential output's
   value rangeproof. It is a string, `{ "message": <text> }`, `{ "data": <parts> }` in the
   dialect of an OP_RETURN `data` field, or `{ "nostr": { kind, content, tags, created_at,
-  sign_with } }` for an event the wallet signs when it builds the transaction. At most
-  3125 bytes. It is valid only on an output that will be confidential: not on a change,
+  sign_with } }` for an event the wallet signs when it builds the transaction. `kind` is
+  1 (the default) or 30023. `sign_with` is `"wallet"` (the default) or a NIP-06 path,
+  `m/44h/1237h/<account>h/0/0`; no other key may sign. At most 3125 bytes, of which a
+  nostr event's id, pubkey and signature take at least 333. It is valid only on an output that will be confidential: not on a change,
   OP_RETURN, burn, fee or `script_hash` destination, nor with `"confidential": false`,
-  nor on a chain without confidential amounts. A string written as a reference
-  (`params.X`, `instance.X`) must resolve.
+  nor on a chain without confidential amounts. Text is literal unless the whole string
+  is a reference (`params.X`, `instance.X`, `inputs.<id>.<field>`), which must resolve.
 - **The `embed` and `nostr` capabilities.** A manifest with a
   `rangeproof_embed` must declare `"requires": ["embed"]`, and one with a
   `rangeproof_embed.nostr` must also declare `"nostr"`. Both are inferred and checked as

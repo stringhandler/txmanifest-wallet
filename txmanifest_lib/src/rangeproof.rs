@@ -6,18 +6,16 @@
 //! output's blinding key, and — because `min_bits = 52` forces the ring count — costs
 //! nothing in proof size. That unused tail is what this module writes into.
 //!
-//! The frame written after the Elements prefix is byte-compatible with `lrp-core`
-//! (the `liquidrangeproof` / `liquid-nostr-bridge` proof of concept), so an output
-//! built here reads back with those tools and with the bridge relay:
+//! The frame written after the Elements prefix:
 //!
 //! ```text
 //! magic "LRPM" (4B) | version u8 | len u16 LE | payload (len B) | crc32 u32 LE
 //! ```
 //!
-//! Unlike that proof of concept, nothing here rewinds and replaces an already-built
-//! proof. The engine is the blinder, so it knows the ephemeral secret and can sign the
-//! extended message on the first pass — which also means an embed can ride on an
-//! output paying *someone else's* confidential address, not only our own.
+//! Nothing here rewinds and replaces an already-built proof. The engine is the blinder,
+//! so it knows the ephemeral secret and can sign the extended message on the first
+//! pass — which also means an embed can ride on an output paying *someone else's*
+//! confidential address, not only our own.
 
 use anyhow::{bail, ensure, Context, Result};
 use lwk_wollet::elements::{
@@ -31,7 +29,7 @@ use lwk_wollet::elements::{
 // The frame's sizes and magic are format facts the validator needs too, so they live in
 // the core.
 pub use txmanifest_core::rangeproof::{
-    FRAME_OVERHEAD, MAGIC, MAX_PAYLOAD, MESSAGE_CAPACITY, PREFIX_LEN, VERSION,
+    FRAME_OVERHEAD, MAGIC, MAX_PAYLOAD, MESSAGE_CAPACITY, NOSTR_ENVELOPE_MIN, PREFIX_LEN, VERSION,
 };
 
 /// Wrap `payload` in a frame.
@@ -172,17 +170,51 @@ pub fn extract_message<C: Verification>(
 
 /// Render a payload for a terminal: as a signed nostr event when it is one, as text
 /// when it is valid UTF-8, and as hex otherwise.
+///
+/// The payload is whatever the sender chose to write, so text is passed through
+/// [`printable`] and anything with other control characters in it is shown as hex.
 pub fn describe_payload(payload: &[u8]) -> String {
     if let Some(rendered) = crate::nostr_embed::describe(payload) {
         return rendered;
     }
     match std::str::from_utf8(payload) {
-        Ok(text) if text.chars().all(|c| !c.is_control() || c.is_whitespace()) => text.to_string(),
+        Ok(text)
+            if text
+                .chars()
+                .all(|c| !c.is_control() || c == '\n' || c == '\t') =>
+        {
+            printable(text)
+        }
         _ => format!("{} bytes (binary): {}", payload.len(), hex_of(payload)),
     }
 }
 
-fn hex_of(bytes: &[u8]) -> String {
+/// Text made safe to print: newlines and tabs are kept, and every other character that
+/// moves the cursor or reorders what is on screen — the remaining control characters,
+/// and Unicode's invisible format characters such as the bidi overrides — is written as
+/// its `\u{…}` escape. Without this a carriage return in a message overwrites the line
+/// above it, and a right-to-left override makes text read differently from its bytes.
+pub fn printable(text: &str) -> String {
+    let hidden = |c: char| {
+        matches!(c,
+            '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{feff}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{fff9}'..='\u{fffb}')
+    };
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (c.is_control() && c != '\n' && c != '\t') || hidden(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub(crate) fn hex_of(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let shown = &bytes[..bytes.len().min(64)];
     let mut s = shown.iter().fold(String::new(), |mut acc, b| {
@@ -260,10 +292,28 @@ mod tests {
         assert!(err.contains("only 3125 fit"), "unhelpful message: {err}");
     }
 
-    /// The frame layout is the contract with `lrp-core`; pin the bytes so a refactor
-    /// here cannot silently fork it.
+    /// Whoever pays an address chooses the text its owner's terminal prints. A carriage
+    /// return must not be able to overwrite the line above, nor a bidi override reorder it.
     #[test]
-    fn frame_layout_matches_lrp_core() {
+    fn sender_text_cannot_move_the_cursor() {
+        assert_eq!(describe_payload(b"two\nlines\tok"), "two\nlines\tok");
+        assert_eq!(
+            describe_payload("pay \u{202e}me".as_bytes()),
+            "pay \\u{202e}me"
+        );
+        for raw in [&b"fake\rline"[..], b"\x1b[2Jcleared", b"form\x0cfeed"] {
+            assert!(
+                describe_payload(raw).contains("(binary)"),
+                "{raw:?} must not be printed as text"
+            );
+        }
+        assert_eq!(printable("a\rb"), "a\\u{d}b");
+    }
+
+    /// The frame layout is a wire format other readers depend on; pin the bytes so a
+    /// refactor here cannot silently fork it.
+    #[test]
+    fn frame_layout_is_pinned() {
         assert_eq!(
             encode_frame(b"hi").unwrap(),
             b"LRPM\x01\x02\x00hi\xac\x2a\x93\xd8".to_vec(),

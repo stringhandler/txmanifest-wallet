@@ -9,7 +9,7 @@
 //! Only the constants live here, for validation. `tx-manifest-lib` writes and reads the
 //! frames.
 
-/// Frame magic. Shared with `lrp-core`; changing it forks the format.
+/// Frame magic. Changing it forks the format.
 pub const MAGIC: &[u8; 4] = b"LRPM";
 
 /// Frame version.
@@ -33,3 +33,8 @@ pub const MESSAGE_CAPACITY: usize = 3200;
 
 /// Bytes available to a manifest's payload, after the Elements prefix and the framing.
 pub const MAX_PAYLOAD: usize = MESSAGE_CAPACITY - PREFIX_LEN - FRAME_OVERHEAD;
+
+/// The least a signed nostr event adds around its content: the `id`, `pubkey` and `sig`
+/// hex, the field names and the punctuation, with no tags and a one-digit `created_at`.
+/// A lower bound, so content that cannot fit even here is certain not to fit.
+pub const NOSTR_ENVELOPE_MIN: usize = 333;

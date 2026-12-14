@@ -216,14 +216,6 @@ fn is_change_output(output: &crate::manifest::Output) -> bool {
     output.destination.as_str() == Some("change")
 }
 
-/// Whether an output that declares no `amount_sat` is skipped outright.
-///
-/// Only `optional` outputs are. Change is the trap this exists to name: a
-/// `destination: "change"` output has no `amount_sat` *by design* — it takes whatever is
-/// left, which is why the validator does not require one — but skipping it drops its
-/// asset from the set the action permits change in, and the build then rejects the
-/// leftover with "this action does not permit L-BTC change" for a manifest that declared
-/// exactly that.
 /// Resolve an output's `rangeproof_embed` to the bytes that will ride in its value
 /// rangeproof, plus a one-line note for the build report.
 ///
@@ -258,9 +250,10 @@ fn resolve_rangeproof_embed(
             )?;
             let signed = crate::nostr_embed::build(nostr, ctx, wallet)?;
             let note = format!(
-                "signed nostr event, {} bytes, author {} ({})",
+                "signed nostr event {}, {} bytes, author {} ({})",
+                signed.id,
                 signed.json.len(),
-                &signed.pubkey[..16],
+                signed.pubkey,
                 signed.key_path,
             );
             (signed.json, note)
@@ -276,6 +269,14 @@ fn resolve_rangeproof_embed(
     Ok((bytes, note))
 }
 
+/// Whether an output that declares no `amount_sat` is skipped outright.
+///
+/// Only `optional` outputs are. Change is the trap this exists to name: a
+/// `destination: "change"` output has no `amount_sat` *by design* — it takes whatever is
+/// left, which is why the validator does not require one — but skipping it drops its
+/// asset from the set the action permits change in, and the build then rejects the
+/// leftover with "this action does not permit L-BTC change" for a manifest that declared
+/// exactly that.
 fn skips_when_amount_absent(output: &crate::manifest::Output) -> bool {
     !is_change_output(output) && output.optional.unwrap_or(false)
 }
@@ -1965,22 +1966,9 @@ fn run_inner(
                 let (embed_bytes, embed_note) = match &output.rangeproof_embed {
                     None => (None, None),
                     Some(spec) => {
-                        let unblindable = if is_change {
-                            Some("change")
-                        } else if is_op_return {
-                            Some("OP_RETURN/burn")
-                        } else if dest_type == Some("fee") {
-                            Some("fee")
-                        } else if matches!(&*output.destination,
-                                           serde_json::Value::Object(m) if m.contains_key("script_hash"))
-                        {
-                            Some("script_hash")
-                        } else {
-                            None
-                        };
-                        if let Some(kind) = unblindable {
+                        if let Some(kind) = output.never_blinded() {
                             println!(
-                                "  {} Output '{}' carries a rangeproof message, but a {} output \
+                                "  {} Output '{}' carries a rangeproof message, but {} output \
                                  has no rangeproof to put it in. Only a confidential output to a \
                                  wallet or address destination can carry one.",
                                 style("[error]").red(),
