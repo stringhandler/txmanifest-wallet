@@ -18,8 +18,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - `pin` command: writes every program's current hash into a manifest without reformatting it; `pin --check` fails if any is missing or stale.
 - `validate --strict`: unpinned programs are errors rather than warnings.
 - `run --debug`: development mode. For now the same as `--allow-unpinned`; it may enable more development-only behaviour later.
-- `rangeproof_embed` on a confidential output (Liquid): carry a message inside the output's value rangeproof, as plain text, raw bytes, or a nostr event signed at build time by a wallet key (`"wallet"` or a BIP32 path; never the oracle key). About 3125 bytes fit, the transaction's size and fee don't change, and only the holder of the output's blinding key can read it. The preview shows the message and its signing key before broadcast.
-- `read-messages` command: reads embedded messages back out of the wallet's own confidential outputs, and renders one as a nostr event when it is one. The frame is byte-compatible with `liquidrangeproof` and `liquid-nostr-bridge`.
+- `rangeproof_embed` on a confidential output (Liquid): carry a message inside the output's value rangeproof, as plain text, raw bytes, or a nostr event signed at build time by a wallet key (`"wallet"` or a NIP-06 path, `m/44h/1237h/<account>h/0/0`). About 3125 bytes fit, the transaction's size and fee don't change, and only the holder of the output's blinding key can read it. A manifest that uses it declares `"requires": ["embed"]`, plus `"nostr"` for an event. The preview shows the whole message before broadcast, and for an event its kind, tags and signing key. Only text notes (kind 1) and long-form articles (kind 30023) are signed.
+- `read-messages` command: reads embedded messages back out of the wallet's own confidential outputs, and renders one as a nostr event when it is one.
 
 ### Changed
 

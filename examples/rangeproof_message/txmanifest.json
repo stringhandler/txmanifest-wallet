@@ -18,7 +18,7 @@
         },
         "content": {
           "type": "string",
-          "description": "The note's text. Roughly 3000 bytes fit once the event's JSON framing and signature are accounted for."
+          "description": "The note's text. About 2750 bytes fit once the event's id, pubkey and signature are added."
         },
         "amount_sat": {
           "type": "u64",
@@ -27,7 +27,7 @@
         },
         "sign_with": {
           "type": "string",
-          "description": "Which wallet key signs the event: \"wallet\" (the general signing key) or a BIP32 path. The resulting nostr identity is that key's x-only pubkey \u2014 the one `tx-manifest-wallet info` prints. The wallet's oracle key is refused.",
+          "description": "Which wallet key signs the event: \"wallet\" (the general signing key) or a NIP-06 path, m/44h/1237h/<account>h/0/0. The resulting nostr identity is that key's x-only pubkey \u2014 for \"wallet\", the one `tx-manifest-wallet info` prints. No other key may sign.",
           "default": "wallet"
         }
       },

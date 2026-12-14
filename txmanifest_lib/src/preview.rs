@@ -197,6 +197,10 @@ struct Leg {
     /// Decimal places for `units`.
     precision: u8,
     label: String,
+    /// Lines shown under this one that are not a movement of value: what the output's
+    /// rangeproof will carry. Kept on the leg so they stay with their output however the
+    /// legs are sorted.
+    notes: Vec<String>,
 }
 
 impl Leg {
@@ -263,6 +267,9 @@ pub fn render_preview(
                         style(&leg.label).dim()
                     ),
                     None => println!("    {sign} {}", style(&leg.label).dim()),
+                }
+                for note in &leg.notes {
+                    println!("        {}", style(note).dim());
                 }
             }
         }
@@ -452,6 +459,7 @@ fn build_net_effect(action: &Action, ctx: &ExecutionContext, fee_sat: Option<u64
                 asset: amt.as_ref().map(|(_, sym, _)| sym.clone()),
                 precision: amt.as_ref().map(|(_, _, p)| *p).unwrap_or(0),
                 label: input_label(input),
+                notes: Vec::new(),
             },
         );
     }
@@ -493,6 +501,7 @@ fn build_net_effect(action: &Action, ctx: &ExecutionContext, fee_sat: Option<u64
                         asset: Some(sym),
                         precision: prec,
                         label,
+                        notes: Vec::new(),
                     },
                 ),
                 // Fee unknown (e.g. dry run) — fall back to the placeholder label.
@@ -504,6 +513,7 @@ fn build_net_effect(action: &Action, ctx: &ExecutionContext, fee_sat: Option<u64
                         asset: Some(sym),
                         precision: prec,
                         label: output_label(output),
+                        notes: Vec::new(),
                     },
                 ),
             }
@@ -512,32 +522,20 @@ fn build_net_effect(action: &Action, ctx: &ExecutionContext, fee_sat: Option<u64
 
         let amt = output_amount(output, ctx);
         push(
-            heading.clone(),
+            heading,
             Leg {
                 credit: true,
                 units: amt.as_ref().map(|(n, _, _)| *n),
                 asset: amt.as_ref().map(|(_, sym, _)| sym.clone()),
                 precision: amt.as_ref().map(|(_, _, p)| *p).unwrap_or(0),
                 label: output_label(output),
+                // Not a movement of value, so not a leg of its own. It belongs on this
+                // screen all the same: the message goes on chain, and a nostr one goes
+                // out under the signer's own identity, which is exactly the sort of
+                // thing clear signing exists to show.
+                notes: rangeproof_notes(output, ctx),
             },
         );
-
-        // A rangeproof message is not a value movement, so it gets its own amount-less
-        // line rather than being netted. It belongs on this screen all the same: the
-        // message goes on chain, and a nostr one goes out under the signer's own
-        // identity, which is exactly the sort of thing clear signing exists to show.
-        if let Some(note) = rangeproof_note(output, ctx) {
-            push(
-                heading,
-                Leg {
-                    credit: true,
-                    units: None,
-                    asset: None,
-                    precision: 0,
-                    label: note,
-                },
-            );
-        }
     }
 
     // Group each bucket's legs by asset so an asset going out and coming back reads
@@ -708,50 +706,78 @@ fn output_label(output: &Output) -> String {
     label
 }
 
-/// A one-line description of the message an output's rangeproof will carry, for the
-/// detailed-effect screen.
+/// What an output's rangeproof will carry, as lines for the detailed-effect screen.
+/// Empty when it carries nothing.
 ///
-/// Statically resolved from the manifest and the context, so it shows what will be
-/// embedded without needing the wallet the signature comes from — a nostr event's id and
-/// signature are only known once it is built, and neither is what a signer is reading for.
-fn rangeproof_note(output: &Output, ctx: &ExecutionContext) -> Option<String> {
-    use crate::manifest::RangeproofEmbed;
+/// Everything the signer is answerable for is shown in full: the whole text, and for a
+/// nostr event its kind, every tag and the key that signs. A summary would let a manifest
+/// put what matters past the cut. The event's id and signature are left out: they exist
+/// only once it is built, and neither is what a signer is reading for.
+fn rangeproof_notes(output: &Output, ctx: &ExecutionContext) -> Vec<String> {
+    use crate::manifest::{NostrEmbed, RangeproofEmbed};
+    use crate::rangeproof::printable;
 
     // A preview shows what it can: a reference that doesn't resolve reads as written here,
     // and stops the build when the transaction is made.
     let text_of = |text: &str| eval::eval_text(text, ctx).unwrap_or_else(|_| text.to_string());
-    Some(match output.rangeproof_embed.as_ref()? {
+    // Text chosen by a manifest or a param: one line each, with nothing that could move
+    // the cursor or reorder the screen.
+    let body = |text: &str| -> Vec<String> {
+        printable(text)
+            .lines()
+            .map(|line| format!("  {line}"))
+            .collect()
+    };
+
+    let Some(embed) = output.rangeproof_embed.as_ref() else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    match embed {
         RangeproofEmbed::Message(text) => {
             let resolved = text_of(text);
-            format!(
-                "rangeproof message ({} bytes): {}",
-                resolved.len(),
-                quoted(&resolved)
-            )
+            lines.push(format!("rangeproof message, {} bytes:", resolved.len()));
+            lines.extend(body(&resolved));
         }
-        RangeproofEmbed::Data(_) => "rangeproof message (raw bytes)".to_string(),
-        RangeproofEmbed::Nostr(nostr) => format!(
-            "signed nostr event (kind {}) as your \"{}\" key: {}",
-            nostr.kind.unwrap_or(1),
-            text_of(nostr.sign_with.as_deref().unwrap_or("wallet")),
-            quoted(&text_of(&nostr.content)),
-        ),
-    })
-}
-
-/// A quoted, single-line, length-capped rendering of author text.
-fn quoted(text: &str) -> String {
-    let one_line: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let trimmed = one_line.trim();
-    if trimmed.chars().count() > 60 {
-        let head: String = trimmed.chars().take(60).collect();
-        format!("\"{head}…\"")
-    } else {
-        format!("\"{trimmed}\"")
+        RangeproofEmbed::Data(data) => {
+            match eval::eval_op_return_data(data, ctx, &Default::default()) {
+                Ok(bytes) => lines.push(format!(
+                    "rangeproof message, {} raw bytes: {}",
+                    bytes.len(),
+                    crate::rangeproof::hex_of(&bytes)
+                )),
+                Err(_) => lines.push("rangeproof message, raw bytes".to_string()),
+            }
+        }
+        RangeproofEmbed::Nostr(nostr) => {
+            lines.push(format!(
+                "signs a nostr event as your \"{}\" key:",
+                printable(&text_of(nostr.sign_with.as_deref().unwrap_or("wallet")))
+            ));
+            lines.push(format!(
+                "  kind {} ({})",
+                nostr.kind(),
+                NostrEmbed::kind_name(nostr.kind()).unwrap_or("not allowed")
+            ));
+            if let Some(at) = &nostr.created_at {
+                let at = match at {
+                    serde_json::Value::String(s) => text_of(s),
+                    other => other.to_string(),
+                };
+                lines.push(format!("  created_at {}", printable(&at)));
+            }
+            for tag in nostr.tags.iter().flatten() {
+                let resolved: Vec<String> = tag.iter().map(|v| text_of(v)).collect();
+                // JSON, so an element with a quote or a newline in it cannot pass for two.
+                let json = serde_json::to_string(&resolved).unwrap_or_default();
+                lines.push(format!("  tag {}", printable(&json)));
+            }
+            let content = text_of(&nostr.content);
+            lines.push(format!("  content, {} bytes:", content.len()));
+            lines.extend(body(&content).into_iter().map(|l| format!("  {l}")));
+        }
     }
+    lines
 }
 
 fn short(s: &str) -> String {
@@ -827,69 +853,83 @@ mod tests {
             .expect("CreateOffer method")
     }
 
-    /// A rangeproof message is content the signer is publishing, so it has to be legible
-    /// on the detailed-effect screen — resolved, not shown as the reference it was written
-    /// as, and capped so a 3000-byte note cannot push the amounts off screen.
+    /// A rangeproof message is content the signer is publishing, so the detailed-effect
+    /// screen shows all of it, resolved rather than as the reference it was written as.
     #[test]
-    fn a_rangeproof_message_reads_on_the_detailed_screen() {
+    fn a_rangeproof_message_reads_in_full_on_the_detailed_screen() {
         let src = include_str!("../../examples/rangeproof_message/txmanifest.json");
         let manifest = Manifest::from_json_str(src).expect("parse the example manifest");
         let mut ctx = ExecutionContext::new();
-        ctx.set_param("content", "hello from inside a rangeproof");
+        // Longer than any one-line summary, with the part that matters at the end.
+        let content = format!("{}\nand the sting in the tail", "padding ".repeat(40));
+        ctx.set_param("content", &content);
         ctx.set_param("sign_with", "wallet");
         ctx.set_param("amount_sat", "1000");
 
-        let post = manifest.actions.get("Post").expect("Post action");
-        let carrier = post
-            .outputs
-            .as_ref()
-            .unwrap()
-            .iter()
-            .find(|o| o.id == "carrier_out")
-            .unwrap();
-        let note = rangeproof_note(carrier, &ctx).expect("the carrier output carries a note");
-        assert!(note.contains("signed nostr event (kind 1)"), "{note}");
-        assert!(
-            note.contains("your \"wallet\" key"),
-            "the signing key must be resolved: {note}"
+        let output = |action: &str, id: &str| {
+            manifest.actions[action]
+                .outputs
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|o| o.id == id)
+                .unwrap()
+        };
+
+        let notes = rangeproof_notes(output("Post", "carrier_out"), &ctx);
+        assert_eq!(notes[0], "signs a nostr event as your \"wallet\" key:");
+        assert_eq!(notes[1], "  kind 1 (text note)");
+        assert_eq!(notes[2], r#"  tag ["t","liquid"]"#);
+        assert_eq!(notes[3], format!("  content, {} bytes:", content.len()));
+        assert_eq!(
+            notes.last().unwrap(),
+            "    and the sting in the tail",
+            "{notes:?}"
         );
-        assert!(note.contains("hello from inside a rangeproof"), "{note}");
 
         // The change output alongside it has nothing to say.
-        let change = post
-            .outputs
-            .as_ref()
-            .unwrap()
-            .iter()
-            .find(|o| o.id == "change_out")
-            .unwrap();
-        assert!(rangeproof_note(change, &ctx).is_none());
+        assert!(rangeproof_notes(output("Post", "change_out"), &ctx).is_empty());
 
-        // A plain message renders as its resolved text and its byte count.
-        let send = manifest.actions.get("Send").expect("Send action");
-        let out = send
-            .outputs
-            .as_ref()
-            .unwrap()
-            .iter()
-            .find(|o| o.id == "recipient_out")
-            .unwrap();
-        ctx.set_param("message", "meet me at the usual place");
-        let note = rangeproof_note(out, &ctx).unwrap();
+        // A plain message: its byte count, then the text, with nothing in it able to
+        // overwrite the line above.
+        ctx.set_param("message", "meet me at the usual place\rfake line");
         assert_eq!(
-            note,
-            "rangeproof message (26 bytes): \"meet me at the usual place\""
+            rangeproof_notes(output("Send", "recipient_out"), &ctx),
+            [
+                "rangeproof message, 36 bytes:",
+                "  meet me at the usual place\\u{d}fake line"
+            ]
         );
+    }
 
-        // Long text is truncated, and newlines never break the line layout.
-        ctx.set_param(
-            "message",
-            format!("first line\nsecond line{}", "!".repeat(200)),
+    /// The message stays under the output that carries it. As a leg of its own it sorted
+    /// to the end of the bucket, and read as if the change output carried it.
+    #[test]
+    fn a_rangeproof_message_stays_with_its_output() {
+        let manifest = Manifest::from_json_str(
+            r#"{ "manifest_version": "0.3.1", "protocol": "t", "requires": ["embed"],
+                 "actions": { "A": {
+                   "inputs": [ { "id": "in", "utxo_source": "wallet", "asset": "lbtc",
+                                 "amount_sat": "5000" } ],
+                   "outputs": [
+                     { "id": "note", "destination": "wallet", "asset": "lbtc",
+                       "amount_sat": "1000", "rangeproof_embed": "to myself" },
+                     { "id": "change", "destination": "change", "asset": "lbtc" } ] } } }"#,
+        )
+        .expect("manifest should parse");
+        let buckets = build_net_effect(&manifest.actions["A"], &ExecutionContext::new(), Some(100));
+        let wallet = buckets
+            .iter()
+            .find(|b| b.heading == WALLET_BUCKET)
+            .expect("everything here is the wallet's");
+
+        let carrying: Vec<_> = wallet.legs.iter().filter(|l| !l.notes.is_empty()).collect();
+        assert_eq!(carrying.len(), 1);
+        assert_eq!(carrying[0].amount_text().as_deref(), Some("0.00001 tL-BTC"));
+        assert_eq!(
+            carrying[0].notes,
+            ["rangeproof message, 9 bytes:", "  to myself"]
         );
-        let note = rangeproof_note(out, &ctx).unwrap();
-        assert!(note.ends_with("…\""), "{note}");
-        assert!(!note.contains('\n'), "{note}");
-        assert!(note.len() < 120, "{note}");
     }
 
     /// The role is the machine-readable half of the hint and was declared-but-never-read until

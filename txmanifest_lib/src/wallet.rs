@@ -274,11 +274,11 @@ pub struct ScannedOutput {
 /// Works off persisted state, so it needs a prior `sync` and no network call. Only
 /// wallet-owned outputs are visible: rewinding a rangeproof needs the output's blinding
 /// key, which is exactly the gate that makes an embedded message private in the first
-/// place. `only` narrows the scan to a single outpoint.
+/// place. `only` narrows the scan to one transaction, or to one of its outputs.
 pub fn scan_rangeproof_messages(
     wallet: &WalletFile,
     data_dir: &Path,
-    only: Option<(lwk_wollet::elements::Txid, u32)>,
+    only: Option<(lwk_wollet::elements::Txid, Option<u32>)>,
 ) -> Result<Vec<ScannedOutput>> {
     let network = elements_network(wallet);
     let desc = descriptor(wallet)?;
@@ -296,7 +296,7 @@ pub fn scan_rangeproof_messages(
         }
         for (vout, owned) in wtx.outputs.iter().enumerate() {
             let Some(owned) = owned else { continue };
-            if only.is_some_and(|(_, v)| v != vout as u32) {
+            if only.is_some_and(|(_, v)| v.is_some_and(|v| v != vout as u32)) {
                 continue;
             }
             let txout = &wtx.tx.output[vout];
@@ -339,42 +339,23 @@ pub fn wallet_key_path(wallet: &WalletFile) -> &'static str {
     }
 }
 
-/// The wallet's oracle key path for this network.
-pub fn oracle_key_path(wallet: &WalletFile) -> &'static str {
-    if wallet.is_mainnet() {
-        ORACLE_PATH_MAINNET
-    } else {
-        ORACLE_PATH_TESTNET
-    }
-}
-
-/// Resolve a key specification to a BIP32 derivation path.
+/// Resolve a nostr `sign_with` to the derivation path of the key that signs.
 ///
-/// Accepts `"wallet"`, the general signing key, or a literal path
-/// (`"m/86h/1h/7h/0/0"`). The alias exists so a manifest does not have to hard-code a
-/// path that differs between mainnet and testnet.
-///
-/// The oracle key is refused, by name or by path: an oracle key signs attestations and
-/// nothing else, so that nothing else it signs can be passed off as one.
-pub fn resolve_key_path(wallet: &WalletFile, spec: &str) -> Result<String> {
+/// Accepts `"wallet"`, the general signing key, or a NIP-06 path
+/// (`m/44h/1237h/<account>h/0/0`), returned in that spelling. Nothing else: the choice
+/// is a manifest's, and the signing key's pubkey is published as the event's author, so a
+/// free path would let a manifest publish the key behind one of this wallet's addresses,
+/// or have the oracle key sign something that is not an attestation.
+pub fn resolve_nostr_key_path(wallet: &WalletFile, spec: &str) -> Result<String> {
     let spec = spec.trim();
-    match spec {
-        "wallet" => Ok(wallet_key_path(wallet).to_string()),
-        _ if spec.starts_with("m/") || spec.starts_with("M/") => {
-            let path = DerivationPath::from_str(spec)
-                .map_err(|e| anyhow::anyhow!("Invalid derivation path '{spec}': {e}"))?;
-            let oracle = DerivationPath::from_str(oracle_key_path(wallet))
-                .expect("the oracle key path is a valid path");
-            anyhow::ensure!(
-                path != oracle,
-                "'{spec}' is this wallet's oracle key, which signs only oracle attestations"
-            );
-            Ok(spec.to_string())
-        }
-        _ => anyhow::bail!(
-            "Unknown key '{spec}'. Expected \"wallet\" or a BIP32 path \
-             starting with \"m/\" (e.g. \"{}\").",
-            wallet_key_path(wallet)
+    if spec == "wallet" {
+        return Ok(wallet_key_path(wallet).to_string());
+    }
+    match crate::manifest::NostrEmbed::nip06_account(spec) {
+        Some(account) => Ok(format!("m/44h/1237h/{account}h/0/0")),
+        None => anyhow::bail!(
+            "Unknown key '{spec}'. Expected \"wallet\" or a NIP-06 path \
+             (m/44h/1237h/<account>h/0/0)."
         ),
     }
 }

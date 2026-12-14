@@ -693,14 +693,13 @@ fn cmd_read_messages(
         .unwrap_or_else(wallet::default_data_dir);
 
     // `--vout` without `--txid` is refused by clap; `--txid` alone means the whole tx.
-    let only = match txid {
-        None => None,
-        Some(t) => {
-            let txid = lwk_wollet::elements::Txid::from_str(t.trim())
-                .map_err(|e| anyhow::anyhow!("Invalid txid '{t}': {e}"))?;
-            Some((txid, vout.unwrap_or(u32::MAX)))
-        }
-    };
+    let only = txid
+        .map(|t| {
+            lwk_wollet::elements::Txid::from_str(t.trim())
+                .map(|txid| (txid, vout))
+                .map_err(|e| anyhow::anyhow!("Invalid txid '{t}': {e}"))
+        })
+        .transpose()?;
 
     println!();
     println!(
@@ -716,15 +715,13 @@ fn cmd_read_messages(
     );
     println!();
 
-    // A whole-transaction scan passes a sentinel vout, so filter here rather than there.
-    let outputs: Vec<_> =
-        wallet::scan_rangeproof_messages(&w, &data_dir, only.filter(|(_, v)| *v != u32::MAX))?
-            .into_iter()
-            .filter(|o| only.is_none_or(|(t, _)| t == o.txid))
-            .collect();
+    let outputs = wallet::scan_rangeproof_messages(&w, &data_dir, only)?;
 
     if outputs.is_empty() {
-        println!("  No confidential wallet outputs found. Run `sync` first.");
+        match only {
+            Some(_) => println!("  That is not a confidential output of this wallet."),
+            None => println!("  No confidential wallet outputs found. Run `sync` first."),
+        }
         return Ok(());
     }
 
