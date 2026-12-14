@@ -30,6 +30,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 ### Fixed
 
 - `run --export-pset` writes the transaction hex for a spend of a Simplicity covenant. It failed with `Cannot satisfy Tr descriptor at index 0` and wrote only the PSET, so a headless run (`run_headless`) of such an action returned no transaction.
+- A headless run (`run_headless`) never prompts for a template field its instance lacks. It failed with `prompt error for '<FIELD>': IO error: not a terminal`, even when the action didn't read the field. The field now takes its default or is left unset, and only an action that reads it fails.
 
 ## [0.3.0] - 2026-10-06
 
