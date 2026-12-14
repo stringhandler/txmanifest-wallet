@@ -3277,7 +3277,7 @@ fn run_inner(
     }
 
     // --export-pset: write PSET (base64) + tx (hex) to separate files, skip broadcast.
-    if let (Some(export_path), Some(mut pset), Some(wollet)) =
+    if let (Some(export_path), Some(mut pset), Some(_wollet)) =
         (export_pset_path, signed_pset.clone(), &wollet_opt)
     {
         println!(
@@ -3307,7 +3307,7 @@ fn run_inner(
             Err(e) => println!("  {} PSET write failed: {e}", style("[error]").red()),
         }
 
-        match wollet.finalize(&mut pset) {
+        match finalize_wallet_inputs(&mut pset) {
             Ok(tx) => {
                 let tx_hex = hex_bytes(&lwk_wollet::elements::encode::serialize(&tx));
                 match std::fs::write(&tx_path, &tx_hex) {
@@ -3416,46 +3416,10 @@ fn run_inner(
                 Err(e) => println!("  {} Could not save PSET: {e}", style("[warn]").yellow()),
             }
 
-            // Finalize wallet inputs only — covenant inputs are already finalized (Step 9c set
-            // final_script_witness on them). elements_miniscript::psbt::finalize() iterates every
-            // input and does NOT skip pre-finalized ones, so calling wollet.finalize() on the full
-            // PSET fails with "Cannot satisfy Tr descriptor" for Simplicity covenant P2TR inputs.
-            //
-            // The wallet descriptor is P2WPKH, so wallet inputs carry ECDSA partial_sigs after
-            // signing. Manually build final_script_witness = [sig, pubkey] for those inputs.
-            let finalized_tx = {
-                let mut wallet_finalize_ok = true;
-                for i in 0..pset.inputs().len() {
-                    if pset.inputs()[i].final_script_witness.is_some() {
-                        continue; // already finalized (Simplicity covenant)
-                    }
-                    // P2WPKH wallet input: partial_sigs has exactly one entry after signing.
-                    let partial: Vec<_> = pset.inputs()[i]
-                        .partial_sigs
-                        .iter()
-                        .map(|(pk, sig)| (pk.to_bytes(), sig.clone()))
-                        .collect();
-                    if partial.is_empty() {
-                        println!(
-                            "  {} Wallet input {i} has no signature — was signing skipped?",
-                            style("[error]").red()
-                        );
-                        wallet_finalize_ok = false;
-                        continue;
-                    }
-                    let (pubkey_bytes, sig_bytes) = &partial[0];
-                    pset.inputs_mut()[i].final_script_witness =
-                        Some(vec![sig_bytes.clone(), pubkey_bytes.clone()]);
-                }
-                if wallet_finalize_ok {
-                    match pset.extract_tx() {
-                        Ok(tx) => Some(tx),
-                        Err(e) => {
-                            println!("  {} extract_tx failed: {e}", style("[error]").red());
-                            None
-                        }
-                    }
-                } else {
+            let finalized_tx = match finalize_wallet_inputs(&mut pset) {
+                Ok(tx) => Some(tx),
+                Err(e) => {
+                    println!("  {} {e}", style("[error]").red());
                     None
                 }
             };
@@ -4899,6 +4863,31 @@ impl UtxoDeriver {
 
 // ---------------------------------------------------------------------------
 // Headless API
+
+/// Finalize a signed PSET's wallet inputs and extract the transaction.
+///
+/// Covenant inputs already carry a `final_script_witness`, set when their program was
+/// satisfied, and are left alone. `Wollet::finalize` can't be used on a PSET that has one:
+/// elements_miniscript's finalizer visits every input, pre-finalized or not, and fails
+/// with "Cannot satisfy Tr descriptor" on a Simplicity covenant's P2TR input.
+///
+/// The wallet descriptor is P2WPKH, so each wallet input carries one ECDSA partial
+/// signature after signing, and its witness is `[signature, pubkey]`.
+fn finalize_wallet_inputs(
+    pset: &mut lwk_wollet::elements::pset::PartiallySignedTransaction,
+) -> Result<lwk_wollet::elements::Transaction> {
+    for (i, input) in pset.inputs_mut().iter_mut().enumerate() {
+        if input.final_script_witness.is_some() {
+            continue;
+        }
+        let Some((pubkey, sig)) = input.partial_sigs.iter().next() else {
+            anyhow::bail!("wallet input {i} has no signature — was signing skipped?");
+        };
+        input.final_script_witness = Some(vec![sig.clone(), pubkey.to_bytes()]);
+    }
+    pset.extract_tx()
+        .map_err(|e| anyhow::anyhow!("extract_tx failed: {e}"))
+}
 
 /// One UTXO to pre-populate in the temporary state file for a headless run.
 pub struct HeadlessUtxo {
@@ -7300,5 +7289,60 @@ mod tests {
             }
             std::fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// A PSET with a satisfied covenant input and a signed P2WPKH wallet input.
+    fn covenant_and_wallet_pset(
+        wallet_signed: bool,
+    ) -> lwk_wollet::elements::pset::PartiallySignedTransaction {
+        use lwk_wollet::elements::bitcoin::PublicKey;
+        use lwk_wollet::elements::pset::{Input, Output, PartiallySignedTransaction};
+        use lwk_wollet::elements::{confidential, AssetId, OutPoint, Script, TxOut, TxOutWitness};
+        use std::str::FromStr;
+
+        let mut pset = PartiallySignedTransaction::new_v2();
+        let mut covenant = Input::from_prevout(OutPoint::default());
+        covenant.final_script_witness = Some(vec![vec![0xc0; 4], vec![0xbe; 33]]);
+        pset.add_input(covenant);
+
+        let mut wallet = Input::from_prevout(OutPoint::new(OutPoint::default().txid, 1));
+        if wallet_signed {
+            let pubkey = PublicKey::from_str(
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            )
+            .unwrap();
+            wallet.partial_sigs.insert(pubkey, vec![0x30; 71]);
+        }
+        pset.add_input(wallet);
+
+        let asset = AssetId::from_slice(&[7; 32]).unwrap();
+        pset.add_output(Output::from_txout(TxOut {
+            asset: confidential::Asset::Explicit(asset),
+            value: confidential::Value::Explicit(1_000),
+            nonce: confidential::Nonce::Null,
+            script_pubkey: Script::new(),
+            witness: TxOutWitness::default(),
+        }));
+        pset
+    }
+
+    #[test]
+    fn finalize_wallet_inputs_leaves_a_satisfied_covenant_input_alone() {
+        let mut pset = covenant_and_wallet_pset(true);
+        let tx = finalize_wallet_inputs(&mut pset).unwrap();
+        // The covenant's witness is untouched; the wallet's is [signature, pubkey].
+        assert_eq!(
+            tx.input[0].witness.script_witness,
+            vec![vec![0xc0; 4], vec![0xbe; 33]]
+        );
+        assert_eq!(tx.input[1].witness.script_witness[0], vec![0x30; 71]);
+        assert_eq!(tx.input[1].witness.script_witness[1].len(), 33);
+    }
+
+    #[test]
+    fn finalize_wallet_inputs_refuses_an_unsigned_wallet_input() {
+        let mut pset = covenant_and_wallet_pset(false);
+        let err = finalize_wallet_inputs(&mut pset).unwrap_err();
+        assert!(err.to_string().contains("wallet input 1 has no signature"));
     }
 }
