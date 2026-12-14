@@ -27,6 +27,10 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - `validate` also checks each program file: that it exists, matches its hash, meets its compiler requirement, and declares the witnesses the manifest supplies.
 - On Liquid, `run` refuses to finalize a Simplicity input whose program may cost more than its witness's budget, and says how many bytes short it is. Previously the transaction was built (or exported with `--export-pset`) and the node rejected it with `Program's execution cost could exceed budget`.
 
+### Fixed
+
+- `run --export-pset` writes the transaction hex for a spend of a Simplicity covenant. It failed with `Cannot satisfy Tr descriptor at index 0` and wrote only the PSET, so a headless run (`run_headless`) of such an action returned no transaction.
+
 ## [0.3.0] - 2026-10-06
 
 ### Breaking
