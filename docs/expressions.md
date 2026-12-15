@@ -1,18 +1,18 @@
 # Expressions
 
-- **Status:** draft. The reference wallet does not evaluate this profile yet; see
-  [decision 0006](decisions/0006-expressions.md).
+- **Status:** draft. The reference wallet does not read strings this way or evaluate
+  this profile yet; see [decision 0006](decisions/0006-expressions.md).
 - **Part of:** the core. Every wallet implements this.
 
 A manifest computes some of its values:
 
 ```json
-{ "id": "swept", "destination": "params.dest",
-  "amount_sat": "inputs.funding.amount_sat - fee" }
+{ "id": "swept", "destination": "{params.dest}",
+  "amount_sat": "{inputs.funding.amount_sat - fee}" }
 ```
 
-This document specifies the language those are written in. **A wallet cannot run a
-manifest without it**: nearly every amount, destination and asset in a real manifest is
+A string in braces is an expression. This document specifies the language expressions
+are written in. **A wallet cannot run a manifest without it**: nearly every amount, destination and asset in a real manifest is
 an expression, and a wallet that reads one as plain text will build the wrong
 transaction or none.
 
@@ -30,8 +30,9 @@ could have done differently.
 4. The rule for which strings in a manifest are expressions ("Where expressions appear").
 
 [`txmanifest_expr/vectors.json`](../txmanifest_expr/vectors.json) holds 119 cases, each an
-expression and the result it must give. An implementation that gives the stated result for
-every case implements the profile. The reference implementation is the
+expression and the result it must give, and 26 strings, each as a manifest field holds
+it, with how it must be read. An implementation that gives the stated result for every
+one implements the profile. The reference implementation is the
 [`txmanifest-expr`](../txmanifest_expr) crate, which has no dependencies and builds for
 WebAssembly.
 
@@ -111,35 +112,67 @@ integer. Every other type is text.
 
 ## Where expressions appear
 
-A value in a manifest that may be computed is written in one of four forms.
+**A string is an expression when it is written in braces, and only then.**
 
-| Form | Meaning |
+| Written | Meaning |
 |---|---|
-| `"inputs.funding.amount_sat - fee"` | An expression, written directly |
-| `{ "expr": "inputs.funding.amount_sat - fee" }` | An expression, stated |
-| `{ "literal": "params.x is not a name" }` | Text that is never evaluated |
+| `"{inputs.funding.amount_sat - fee}"` | An expression: what is between the braces |
+| `"tex1q..."`, `"1000"` | A string with no brace in it: text, never evaluated |
+| `{ "expr": "inputs.funding.amount_sat - fee" }` | The same expression, stated with a key. It takes no braces |
+| `{ "literal": "set {x} to 1" }` | Text that is never evaluated, braces and all |
 | `{ "<extension>.<form>": ... }` | Another language, from an extension. A wallet without that extension refuses the manifest |
 
-Which strings are expressions depends on what the field holds:
+`"{X}"` is short for `{ "expr": "X" }`.
+
+The rule is the same in every field. Which strings a manifest computes can be read from
+its text, without knowing what any field holds.
+
+- **The braces go around the whole string.** It starts with `{` and ends with `}`. The
+  expression is everything between them, so it has no space at either end.
+- **A string with no brace in it is literal.** `"params.dest"` is the eleven characters
+  `params.dest` and not the parameter. Nothing is recognised by what it looks like.
+- **A brace anywhere else is an error.** `"{params.dest"`, `"to {params.dest}"` and
+  `"{{params.dest}}"` are all refused. Text that needs a brace is written
+  `{ "literal": ... }`.
+- **An expression must parse, and its names must resolve.** A typo inside the braces is
+  an error and never a literal.
+- **A value is read once.** If `params.note` holds the text `{fee}`, then
+  `"{params.note}"` gives the five characters `{fee}`. What a name holds is never looked
+  at for braces.
+
+What a field holds decides only which values it accepts:
 
 - **A field that holds an integer**, such as `amount_sat`: a JSON number is that integer,
-  a string of digits (`"1000"`) is that integer, and any other string is an expression
-  that must give an integer.
-- **A field that holds text**, such as `destination` or `liquid.asset`: a string is
-  literal text, unless it is `fee` or starts with `params.`, `instance.` or `inputs.`. In
-  that case it is an expression, and it must parse and its name must resolve. A typo in a
-  name is therefore an error and never a literal.
+  a string of digits (`"1000"`) is that integer, and an expression must give an integer.
+  Any other string is an error.
+- **A field that holds text**, such as `destination` or `liquid.asset`: a string with no
+  brace is that text, and an expression gives it.
 
-The second rule is why `{ "literal": ... }` exists: it is the only way to write text that
-begins like a name.
+### Templates
 
-The JSON Schema marks every such field with the type `Value`, so that a field holding an
-expression is never described as a plain string.
+A few fields hold text with expressions set into it, and are not values:
+
+- **An action's `intent`**, which the wallet shows the user:
+  `"Send {params.amount_sat} sat to {params.dest}"`.
+- **A field an extension says is one.** `simplicityhl` does for a witness's `value`,
+  which is SimplicityHL text: `"Right({instance.DEBT})"`.
+
+In a template each `{...}` is an expression, and is replaced where it stands by its
+value. An integer is written in decimal. A brace with no partner is an error. In an
+`intent`, an expression may be followed by a colon and a hint for display,
+`{instance.ASSET:symbol}`. The hint is not part of the expression.
+
+Annotations (keys starting with `$`) and `ui` labels are words for a person. They are
+never evaluated, and a brace in one means nothing.
+
+The JSON Schema marks every field that may be computed with the type `Value`, so that
+such a field is never described as a plain string.
 
 ## Building on a CEL library
 
-A wallet may evaluate the profile with an existing CEL implementation. It must then do
-three things the library will not do for it:
+A wallet may evaluate the profile with an existing CEL implementation. The braces are
+the manifest's and not CEL's, so the wallet removes them first. It must then do three
+things the library will not do for it:
 
 1. **Refuse everything outside the grammar** before evaluating. A full CEL parser accepts
    far more than the profile, and a wallet that evaluates more than the profile accepts

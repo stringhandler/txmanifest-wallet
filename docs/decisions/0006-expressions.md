@@ -2,10 +2,11 @@
 
 - **Status:** accepted. The engine has not been switched to it yet.
 - **Date:** 2026-12-14
+- **Revised:** 2026-12-15. Points 7 and 8: an expression in a string is written in braces.
 
 ## Context
 
-A manifest computes most of its values: `inputs.funding.amount_sat - fee`. The language
+A manifest computes most of its values: `{inputs.funding.amount_sat - fee}`. The language
 for this was called SWEL and was never specified. Three things followed from that.
 
 - **An implementer could miss it.** The schema typed every such field as a string, there
@@ -50,15 +51,27 @@ and nothing else.
    `inputs.<id>.<field>`. The bare forms (`amount`, `funding.amount_sat`), the `$`
    sigil and the `compile_params.` alias are gone.
 
-7. **A computed value has four forms**: a string, `{ "expr": ... }`,
-   `{ "literal": ... }`, and `{ "<extension>.<form>": ... }`. The last is how another
-   expression language would arrive. It is a prefixed key, so by
-   [decision 0002](0002-extensions.md) a manifest using it lists the extension and a
-   wallet without it refuses the manifest.
+7. **A computed value has four forms**: a string in braces, `{ "expr": ... }`,
+   `{ "literal": ... }`, and `{ "<extension>.<form>": ... }`. `"{X}"` is short for
+   `{ "expr": "X" }`. The last form is how another expression language would arrive. It
+   is a prefixed key, so by [decision 0002](0002-extensions.md) a manifest using it lists
+   the extension and a wallet without it refuses the manifest.
 
-8. **A string is an expression by a fixed rule**, not by guessing. In a field that holds
-   an integer, every string that is not digits is one. In a field that holds text, a
-   string is one only if it starts with a name's root, and then it must resolve.
+8. **A string is an expression only in braces.** `"{params.dest}"` is an expression and
+   `"params.dest"` is text, in every field.
+   - The braces go around the whole string. A brace anywhere else is an error, and text
+     that needs one is written `{ "literal": ... }`.
+   - A wallet never decides by what a string looks like, or by what its field holds. A
+     tool can find every expression in a manifest without knowing its fields.
+   - An action's `intent` already wrote its names this way. It is a template: text with
+     expressions set into it, each in its own braces. An extension may say a field of
+     its own is one.
+
+   The first draft of this decision had no braces. In a field holding an integer, any
+   string that was not digits was an expression; in a field holding text, a string was
+   one if it began with a name's root. A misspelt root (`param.dest`) was then silently
+   text, which is the fault this decision set out to remove, and the same name was
+   written two ways, bare in a value and in braces in an `intent`.
 
 9. **Conformance is by test vectors.**
    [`txmanifest_expr/vectors.json`](../../txmanifest_expr/vectors.json) gives an
@@ -72,10 +85,18 @@ and nothing else.
 
 ## Consequences
 
-- **Every manifest with arithmetic or a bare name is rewritten.** `10000` becomes
-  `10000u`, `funding.amount_sat` becomes `inputs.funding.amount_sat`, `$params.X`
-  becomes `params.X`. This rides on format `0.4.0`, which is unreleased. Each is a fixed
-  rewrite that `migrate` will make.
+- **Every expression gains braces.** `"params.dest"` becomes `"{params.dest}"`. The
+  reference wallet will require them and `migrate` will add them. This rides on format
+  `0.4.0`, which is unreleased.
+- **Every manifest with arithmetic or a bare name is rewritten again** when the engine
+  is switched. `10000` becomes `10000u`, `funding.amount_sat` becomes
+  `inputs.funding.amount_sat`, `$params.X` becomes `params.X`. Each is a fixed rewrite
+  that `migrate` will make.
+- **A name written without braces is text.** Nothing refuses `"params.dest"` as a
+  destination until it fails to be an address. The reference wallet's `validate` will
+  warn about one.
+- **Text with a brace in it needs `{ "literal": ... }`.** That is the only way to write
+  it.
 - **`amount * rate / 10000u` fails where `amount * rate` exceeds 64 bits**, even when
   the result would fit. An author who needs the range divides first.
 - **The schema gains a `Value` type**, so a field that holds an expression is never

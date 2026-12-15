@@ -60,9 +60,9 @@ Four things were wrong with this:
      "actions": {
        "Send": {
          "outputs": [
-           { "id": "payment", "destination": "params.dest", "amount_sat": "params.amount",
-             "liquid.asset": "params.token",
-             "acme::memo.text": "params.note" }
+           { "id": "payment", "destination": "{params.dest}", "amount_sat": "{params.amount}",
+             "liquid.asset": "{params.token}",
+             "acme::memo.text": "{params.note}" }
          ]
        }
      }

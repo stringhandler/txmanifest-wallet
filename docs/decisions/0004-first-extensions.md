@@ -80,6 +80,7 @@ because the core's vocabulary was Liquid's.
    | `rangeproof_embed.nostr` | `nostr.event` inside `embed.rangeproof` |
    | `"requires": ["simplicity"]` | `"requires": ["simplicityhl"]` |
    | `"requires": ["embed", "nostr"]` | `"requires": ["nostr"]` |
+   | an expression, `"params.dest"` | the same in braces, `"{params.dest}"` ([decision 0006](0006-expressions.md)) |
 
    A Liquid manifest also gains `"liquid"` in `requires`, unless something it lists
    already depends on it.
