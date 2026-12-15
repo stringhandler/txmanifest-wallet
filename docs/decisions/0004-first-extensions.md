@@ -2,6 +2,8 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-04
+- **Revised:** 2026-12-15. Point 5: `requires` gains each extension by name
+  ([decision 0002](0002-extensions.md), point 10).
 
 ## Context
 
@@ -79,11 +81,11 @@ because the core's vocabulary was Liquid's.
    | `rangeproof_embed` | `embed.rangeproof` |
    | `rangeproof_embed.nostr` | `nostr.event` inside `embed.rangeproof` |
    | `"requires": ["simplicity"]` | `"requires": ["simplicityhl"]` |
-   | `"requires": ["embed", "nostr"]` | `"requires": ["nostr"]` |
    | an expression, `"params.dest"` | the same in braces, `"{params.dest}"` ([decision 0006](0006-expressions.md)) |
 
-   A Liquid manifest also gains `"liquid"` in `requires`, unless something it lists
-   already depends on it.
+   A manifest also gains in `requires` each extension whose fields it now has, by name:
+   `"liquid"` for one that names an asset, blinds an output or declares the fee, and
+   `"issuance"` for one that issues.
 
 6. **`tx-manifest-wallet migrate` rewrites a `0.3` manifest as `0.4.0`.** Every rename
    above is a fixed rewrite, so none of it needs doing by hand.

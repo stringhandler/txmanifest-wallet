@@ -2,6 +2,8 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-04
+- **Revised:** 2026-12-15. Point 10: each extension is listed by name, and listing one
+  no longer lists what it depends on.
 
 ## Context
 
@@ -80,9 +82,9 @@ Four things were wrong with this:
 5. **A manifest uses an extension if any key, or any param `type`, starts with its
    prefix.** Nothing else counts as use, so the check is the same for every extension and
    needs no knowledge of what the extension does.
-   - Using an extension that `requires` doesn't list, directly or through a dependency
-     (point 10), is an error. A reader therefore never meets an extension's field without
-     first having been told to refuse.
+   - Using an extension that `requires` doesn't list by name (point 10) is an error. A
+     reader therefore never meets an extension's field without first having been told to
+     refuse.
    - Listing an extension that nothing uses is allowed. An extension may change how a
      wallet behaves without adding a field.
 
@@ -131,9 +133,21 @@ Four things were wrong with this:
    revised, and records each revision in its specification's history, because the
    format's changelog no longer sees it.
 
-10. **Dependencies are implied.** Listing an extension lists the extensions it depends
-    on. `"requires": ["nostr"]` is enough; adding `"embed"` and `"liquid"` is allowed and
-    changes nothing.
+10. **Each extension is listed by name.** Listing an extension lists that one and no
+    other. A manifest with `issuance.` and `liquid.` fields lists both, and
+    `"requires": ["issuance"]` alone is an error there.
+    - A wallet's check is one comparison: every prefix it finds in the manifest is in
+      `requires`, and it implements everything in `requires`. It needs no table of which
+      extension depends on which.
+    - An extension's specification still says what it depends on. That tells a wallet
+      what else it must implement. It is never read into `requires`.
+    - An extension with no fields of its own, as `simplicity` is today, is never
+      demanded by this rule.
+
+    The first draft of this decision implied dependencies: `["nostr"]` stood for `embed`
+    and `liquid` as well. A wallet then needed every extension's dependencies to check a
+    manifest, including the ones it was about to refuse, and a wallet with the table
+    wrong would accept or refuse the wrong manifests.
 
 11. **Namespaces are claimed, not granted.** `extensions/namespaces.md` lists claimed
     namespaces with a contact and a link, added by pull request. Listing is optional and

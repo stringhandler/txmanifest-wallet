@@ -16,10 +16,11 @@ A wallet states what it implements as the core format version plus a list of ext
 - **Every field an extension adds starts with the extension's id and a dot**:
   `liquid.asset`, `simplicityhl.script`. A key with no prefix is a core field.
 - **A manifest uses an extension if any key, or any param `type`, starts with its
-  prefix.** Every extension in use must be in `requires`, directly or through a
-  dependency.
-- **Listing an extension lists what it depends on.** `"requires": ["nostr"]` covers
-  `embed` and `liquid`.
+  prefix.** Every extension in use must be in `requires`, by name.
+- **Listing an extension lists that one only.** A manifest with `issuance.` and
+  `liquid.` fields lists `["issuance", "liquid"]`. What an extension depends on is what
+  a wallet implementing it must also implement. It is never read into `requires`, so a
+  wallet can check a manifest without knowing which extension depends on which.
 - **An extension adds and never overwrites.** A core field means the same thing whatever
   extensions are listed.
 - **An extension doesn't add values to a core enum.** A choice between alternatives is
