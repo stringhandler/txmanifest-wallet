@@ -61,8 +61,8 @@ Anyone may define an extension under a namespace of their own, written
   "actions": {
     "Send": {
       "outputs": [
-        { "id": "payment", "destination": "params.dest", "amount_sat": "params.amount",
-          "acme::memo.text": "params.note" }
+        { "id": "payment", "destination": "{params.dest}", "amount_sat": "{params.amount}",
+          "acme::memo.text": "{params.note}" }
       ]
     }
   }

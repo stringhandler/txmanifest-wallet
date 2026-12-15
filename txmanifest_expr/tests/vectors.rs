@@ -1,7 +1,7 @@
 //! `vectors.json` is the contract every implementation of the expression profile is held
 //! to. This runs it against this crate.
 
-use txmanifest_expr::{evaluate, Scope, Value};
+use txmanifest_expr::{evaluate, written, Scope, Value, Written};
 
 struct JsonScope(serde_json::Value);
 
@@ -56,6 +56,46 @@ fn every_vector_gives_the_stated_result() {
         };
         if !ok {
             failures.push(format!("  {expr:?}: wanted {case}, got {got:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// `strings` holds strings as a manifest field holds them. One in braces is the
+/// expression inside them, one with no brace is literal text, and any other is an error.
+#[test]
+fn every_string_is_read_as_stated() {
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("../vectors.json")).expect("vectors.json is JSON");
+    let scope = JsonScope(doc["scope"].clone());
+    let strings = doc["strings"].as_array().expect("strings");
+    assert!(strings.len() > 20, "the string vectors went missing");
+
+    let mut failures = Vec::new();
+    for case in strings {
+        let string = case["string"].as_str().expect("string");
+        // `None` is literal text; otherwise the result of the expression in the braces.
+        let got = match written(string) {
+            Ok(Written::Literal(text)) => {
+                assert_eq!(text, string, "literal text is the string itself");
+                None
+            }
+            Ok(Written::Expression(expr)) => Some(evaluate(expr, &scope)),
+            Err(e) => Some(Err(e)),
+        };
+        let want_literal = case.get("literal").is_some();
+        let want_uint = case.get("uint").and_then(|v| v.as_str());
+        let want_text = case.get("text").and_then(|v| v.as_str());
+        let want_err = case.get("error").and_then(|v| v.as_str());
+        let ok = match (&got, want_literal, want_uint, want_text, want_err) {
+            (None, true, None, None, None) => true,
+            (Some(Ok(Value::Uint(n))), false, Some(w), None, None) => n.to_string() == w,
+            (Some(Ok(Value::Text(t))), false, None, Some(w), None) => t == w,
+            (Some(Err(e)), false, None, None, Some(w)) => e.kind() == w,
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!("  {string:?}: wanted {case}, got {got:?}"));
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

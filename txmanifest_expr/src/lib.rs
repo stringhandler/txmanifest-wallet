@@ -13,6 +13,9 @@
 //! - names: `params.<name>`, `instance.<name>`, `inputs.<id>.<field>` and `fee`;
 //! - nothing else. No signed numbers, no decimals, no strings, no functions.
 //!
+//! A manifest writes an expression as a string in braces, `"{params.amount - fee}"`, and
+//! a string with no brace in it is literal text. [`written`] reads a string that way.
+//!
 //! Every way an evaluation can fail is an error, never a wrapped or rounded value:
 //! a result outside `0..=u64::MAX` at any step, division by zero, a name that does not
 //! resolve, and arithmetic on a value that is not an integer.
@@ -479,15 +482,57 @@ pub fn evaluate_uint(src: &str, scope: &dyn Scope) -> Result<u64, Error> {
     parse(src)?.eval_uint(scope)
 }
 
-/// Whether `text` is written as an expression's single name: `fee`, or a string that
-/// starts with `params.`, `instance.` or `inputs.`.
+/// How a string is written in a manifest field that may be computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written<'a> {
+    /// `{X}`: the expression `X`, which is still to be parsed.
+    Expression(&'a str),
+    /// A string with no brace in it: the text itself, never evaluated.
+    Literal(&'a str),
+}
+
+/// Read a string from a manifest field that may be computed.
 ///
-/// A manifest field that holds text takes a string literally unless it is written this
-/// way, in which case it is an expression and must parse and resolve. So a typo in a name
-/// is an error, never a literal.
-pub fn is_reference_shaped(text: &str) -> bool {
-    text == "fee"
-        || ["params.", "instance.", "inputs."]
-            .iter()
-            .any(|root| text.starts_with(root))
+/// A string that starts with `{` and ends with `}` is the expression between them, and
+/// a string with no brace in it is literal text. That is the whole rule, and it is the
+/// same for every field, so which strings a manifest computes can be read off its text.
+///
+/// A brace anywhere else is an error. `{params.dest` and `to {params.dest}` are what a
+/// lost brace and a mistaken template look like, and neither is taken as text. Text that
+/// needs a brace is written `{ "literal": ... }`.
+///
+/// ```
+/// use txmanifest_expr::{written, Written};
+///
+/// assert_eq!(written("{params.dest}"), Ok(Written::Expression("params.dest")));
+/// assert_eq!(written("params.dest"), Ok(Written::Literal("params.dest")));
+/// assert!(written("{params.dest").is_err());
+/// ```
+pub fn written(text: &str) -> Result<Written<'_>, Error> {
+    let is_brace = |c: char| c == '{' || c == '}';
+    let Some(first) = text.find(is_brace) else {
+        return Ok(Written::Literal(text));
+    };
+    let err = |at: usize, message: &str| {
+        Err(Error::Syntax {
+            at,
+            message: message.into(),
+        })
+    };
+    if !text.starts_with('{') {
+        return err(
+            first,
+            "a brace is only written around a whole expression, as in `{params.x}`",
+        );
+    }
+    let Some(inner) = text[1..].strip_suffix('}') else {
+        return err(text.len(), "an expression in braces ends with `}`");
+    };
+    match inner.find(is_brace) {
+        Some(at) => err(
+            at + 1,
+            "a brace is only written at the two ends of an expression",
+        ),
+        None => Ok(Written::Expression(inner)),
+    }
 }

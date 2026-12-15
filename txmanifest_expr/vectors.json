@@ -1,5 +1,5 @@
 {
-  "$comment": "Test vectors for expressions in transaction manifests, a profile of CEL. See docs/expressions.md. Every implementation of the profile must give the result stated for every case, evaluated against `scope`. A `uint` result is a decimal string, since JSON numbers are not exact above 2^53. For an `error`, only the category must match, not any message.",
+  "$comment": "Test vectors for expressions in transaction manifests, a profile of CEL. See docs/expressions.md. Every implementation of the profile must give the result stated for every case, evaluated against `scope`. A `uint` result is a decimal string, since JSON numbers are not exact above 2^53. For an `error`, only the category must match, not any message. `cases` are expressions. `strings` are strings as a manifest field holds them: `literal` means the string is text and is not evaluated, and any other result is that of the expression inside its braces.",
   "scope": {
     "$comment": "A number is an unsigned integer; a string is text. `big` is tagged because it is above 2^53.",
     "fee": 300,
@@ -141,5 +141,33 @@
     {"expr": "params.amount fee", "error": "syntax"},
     {"expr": "1u+-2u", "error": "syntax"},
     {"expr": "١u", "error": "syntax", "note": "digits are ASCII"}
+  ],
+  "strings": [
+    {"string": "{params.amount - fee}", "uint": "149700"},
+    {"string": "{inputs.funding.amount_sat}", "uint": "200000"},
+    {"string": "{fee}", "uint": "300"},
+    {"string": "{params.dest}", "text": "tex1qexampleaddress"},
+    {"string": "{10000u}", "uint": "10000"},
+    {"string": "params.dest", "literal": true, "note": "no braces, so never evaluated, whatever it looks like"},
+    {"string": "fee", "literal": true},
+    {"string": "params.amount - fee", "literal": true, "note": "in an integer field this is an error, since it is not digits"},
+    {"string": "tex1qexampleaddress", "literal": true},
+    {"string": "1000", "literal": true, "note": "in an integer field this is the integer 1000"},
+    {"string": "", "literal": true},
+    {"string": "{params.nope}", "error": "unknown_reference", "note": "in braces, so it must resolve"},
+    {"string": "{parms.dest}", "error": "syntax", "note": "a misspelt root is an error, never text"},
+    {"string": "{params.dest + params.dest}", "error": "not_an_integer"},
+    {"string": "{}", "error": "syntax", "note": "braces around nothing"},
+    {"string": "{ fee }", "error": "syntax", "note": "an expression has no leading or trailing space"},
+    {"string": "{params.dest", "error": "syntax", "note": "a lost closing brace"},
+    {"string": "params.dest}", "error": "syntax"},
+    {"string": "to {params.dest}", "error": "syntax", "note": "the braces go around the whole string"},
+    {"string": "{params.dest} ", "error": "syntax"},
+    {"string": " {params.dest}", "error": "syntax"},
+    {"string": "{params.amount}{fee}", "error": "syntax"},
+    {"string": "{{params.dest}}", "error": "syntax", "note": "no doubled braces"},
+    {"string": "{", "error": "syntax"},
+    {"string": "}", "error": "syntax"},
+    {"string": "a } b { c", "error": "syntax"}
   ]
 }
